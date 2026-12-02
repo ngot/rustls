@@ -9,7 +9,7 @@ use kernel::KernelConnection;
 
 use crate::common_state::{CommonState, Context, DEFAULT_BUFFER_LIMIT, IoState, State};
 use crate::enums::{AlertDescription, ContentType, ProtocolVersion};
-use crate::error::{Error, PeerMisbehaved};
+use crate::error::{Error, InvalidMessage, PeerMisbehaved};
 use crate::log::trace;
 use crate::msgs::deframer::DeframerIter;
 use crate::msgs::deframer::buffers::{BufferProgress, DeframerVecBuffer, Delocator, Locator};
@@ -1139,16 +1139,22 @@ impl<Data> ConnectionCore<Data> {
     }
 
     fn handle_deframe_error(&mut self, error: Error, state: Option<&dyn State<Data>>) -> Error {
+        if let Error::InvalidMessage(invalid) = &error {
+            // OpenSSL's `ssl3_read_bytes` answers a record with an unknown content
+            // type with `unexpected_message`, not `decode_error`.
+            let alert = match invalid {
+                InvalidMessage::InvalidContentType => AlertDescription::UnexpectedMessage,
+                _ => AlertDescription::DecodeError,
+            };
+            return if self.common_state.is_quic() {
+                self.common_state.quic.alert = Some(alert);
+                error
+            } else {
+                self.common_state
+                    .send_fatal_alert(alert, error)
+            };
+        }
         match error {
-            error @ Error::InvalidMessage(_) => {
-                if self.common_state.is_quic() {
-                    self.common_state.quic.alert = Some(AlertDescription::DecodeError);
-                    error
-                } else {
-                    self.common_state
-                        .send_fatal_alert(AlertDescription::DecodeError, error)
-                }
-            }
             Error::PeerSentOversizedRecord => self
                 .common_state
                 .send_fatal_alert(AlertDescription::RecordOverflow, error),
