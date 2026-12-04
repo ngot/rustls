@@ -1437,6 +1437,7 @@ impl State<ClientConnectionData> for ExpectFinished {
         cx.common.finished = Some(verify_data.as_ref().to_vec());
         emit_finished_tls13(&mut flight, &verify_data);
         flight.finish(cx.common);
+        cx.common.hold_output = st.config.hold_final_flight;
 
         // Remember what KX group the server liked for next time.
         st.config

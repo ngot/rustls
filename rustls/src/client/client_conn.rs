@@ -239,6 +239,16 @@ pub struct ClientConfig {
     /// The default is false.
     pub enable_early_data: bool,
 
+    /// Hold the client's TLS 1.3 final flight (its Finished) in the output
+    /// buffer, so [`write_tls`] writes nothing of it until
+    /// [`ClientConnection::release`], which then sends it together with the
+    /// plaintext queued meanwhile. Lets a caller finish its own checks of the
+    /// server before the server sees the handshake complete. TLS 1.2 is
+    /// unaffected.
+    ///
+    /// [`write_tls`]: crate::ConnectionCommon::write_tls
+    pub hold_final_flight: bool,
+
     /// If set to `true`, requires the server to support the extended
     /// master secret extraction method defined in [RFC 7627].
     ///
@@ -743,6 +753,12 @@ mod connection {
     }
 
     impl ClientConnection {
+        /// Ends the hold of [`ClientConfig::hold_final_flight`]: the held
+        /// Finished and any plaintext queued since become writable together.
+        pub fn release(&mut self) {
+            self.core.common_state.hold_output = false;
+        }
+
         /// Make a new ClientConnection.  `config` controls how
         /// we behave in the TLS protocol, `name` is the
         /// name of the server we want to talk to.
