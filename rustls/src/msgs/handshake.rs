@@ -1,6 +1,5 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
-#[cfg(feature = "logging")]
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -268,6 +267,12 @@ pub(crate) enum ServerNamePayload<'a> {
     /// A successfully decoded value:
     SingleDnsName(DnsName<'a>),
 
+    /// A host name that is not a valid DNS name, such as `sni.0`.
+    ///
+    /// OpenSSL sends and accepts any non-empty name of at most 255 bytes
+    /// without a NUL, so a peer using one is not misbehaving.
+    SingleRawName(String),
+
     /// A DNS name which was actually an IP address
     IpAddress,
 
@@ -279,6 +284,7 @@ impl ServerNamePayload<'_> {
     fn into_owned(self) -> ServerNamePayload<'static> {
         match self {
             Self::SingleDnsName(d) => ServerNamePayload::SingleDnsName(d.to_owned()),
+            Self::SingleRawName(n) => ServerNamePayload::SingleRawName(n),
             Self::IpAddress => ServerNamePayload::IpAddress,
             Self::Invalid => ServerNamePayload::Invalid,
         }
@@ -301,12 +307,13 @@ impl<'a> Codec<'a> for ServerNamePayload<'a> {
     fn encode(&self, bytes: &mut Vec<u8>) {
         let server_name_list = LengthPrefixedBuffer::new(Self::SIZE_LEN, bytes);
 
-        let ServerNamePayload::SingleDnsName(dns_name) = self else {
-            return;
+        let name_slice = match self {
+            ServerNamePayload::SingleDnsName(dns_name) => dns_name.as_ref().as_bytes(),
+            ServerNamePayload::SingleRawName(name) => name.as_bytes(),
+            _ => return,
         };
 
         ServerNameType::HostName.encode(server_name_list.buf);
-        let name_slice = dns_name.as_ref().as_bytes();
         (name_slice.len() as u16).encode(server_name_list.buf);
         server_name_list
             .buf
@@ -344,6 +351,8 @@ impl<'a> Codec<'a> for ServerNamePayload<'a> {
                     Some(Self::SingleDnsName(dns_name.to_owned()))
                 }
 
+                HostNamePayload::Raw(name) => Some(Self::SingleRawName(name)),
+
                 HostNamePayload::IpAddress(_invalid) => {
                     warn!(
                         "Illegal SNI extension: ignoring IP address presented as hostname ({_invalid:?})"
@@ -374,6 +383,7 @@ impl<'a> From<&DnsName<'a>> for ServerNamePayload<'static> {
 #[derive(Clone, Debug)]
 pub(crate) enum HostNamePayload {
     HostName(DnsName<'static>),
+    Raw(String),
     IpAddress(PayloadU16<NonEmpty>),
     Invalid(PayloadU16<NonEmpty>),
 }
@@ -386,7 +396,11 @@ impl HostNamePayload {
         match ServerName::try_from(raw.0.as_slice()) {
             Ok(ServerName::DnsName(d)) => Ok(Self::HostName(d.to_owned())),
             Ok(ServerName::IpAddress(_)) => Ok(Self::IpAddress(raw)),
-            Ok(_) | Err(_) => Ok(Self::Invalid(raw)),
+            Ok(_) => Ok(Self::Invalid(raw)),
+            Err(_) => match raw_host_name(&raw.0) {
+                Some(name) => Ok(Self::Raw(name)),
+                None => Ok(Self::Invalid(raw)),
+            },
         }
     }
 }
@@ -1133,6 +1147,17 @@ impl<'a> Codec<'a> for ClientExtensions<'a> {
 
         Ok(out)
     }
+}
+
+/// A host name OpenSSL accepts in the `server_name` extension although it is no DNS name.
+///
+/// `tls_parse_ctos_server_name` takes any name of 1 to 255 bytes without a NUL.
+/// A name that is not UTF-8 stays `Invalid`, because it is kept as a `String`.
+pub(crate) fn raw_host_name(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > 255 || bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes.to_vec()).ok()
 }
 
 fn trim_hostname_trailing_dot_for_sni(dns_name: &DnsName<'_>) -> DnsName<'static> {

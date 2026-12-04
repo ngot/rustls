@@ -1,7 +1,8 @@
 use alloc::vec::Vec;
 use core::{cmp, fmt};
 
-use pki_types::{DnsName, UnixTime};
+use alloc::string::String;
+use pki_types::UnixTime;
 use zeroize::Zeroizing;
 
 use crate::client::ResolvesClientCert;
@@ -341,7 +342,7 @@ static MAX_FRESHNESS_SKEW_MS: u32 = 60 * 1000;
 
 // --- Server types ---
 pub struct ServerSessionValue {
-    pub(crate) sni: Option<DnsName<'static>>,
+    pub(crate) sni: Option<String>,
     pub(crate) version: ProtocolVersion,
     pub(crate) cipher_suite: CipherSuite,
     pub(crate) master_secret: Zeroizing<PayloadU8>,
@@ -388,8 +389,7 @@ impl Codec<'_> for ServerSessionValue {
     fn encode(&self, bytes: &mut Vec<u8>) {
         if let Some(sni) = &self.sni {
             1u8.encode(bytes);
-            let sni_bytes: &str = sni.as_ref();
-            PayloadU8::<MaybeEmpty>::encode_slice(sni_bytes.as_bytes(), bytes);
+            PayloadU8::<MaybeEmpty>::encode_slice(sni.as_bytes(), bytes);
         } else {
             0u8.encode(bytes);
         }
@@ -419,12 +419,10 @@ impl Codec<'_> for ServerSessionValue {
         let has_sni = u8::read(r)?;
         let sni = if has_sni == 1 {
             let dns_name = PayloadU8::<MaybeEmpty>::read(r)?;
-            let dns_name = match DnsName::try_from(dns_name.0.as_slice()) {
-                Ok(dns_name) => dns_name.to_owned(),
-                Err(_) => return Err(InvalidMessage::InvalidServerName),
-            };
-
-            Some(dns_name)
+            match crate::msgs::handshake::raw_host_name(dns_name.0.as_slice()) {
+                Some(name) => Some(name),
+                None => return Err(InvalidMessage::InvalidServerName),
+            }
         } else {
             None
         };
@@ -467,7 +465,7 @@ impl Codec<'_> for ServerSessionValue {
 
 impl ServerSessionValue {
     pub(crate) fn new(
-        sni: Option<&DnsName<'_>>,
+        sni: Option<&String>,
         v: ProtocolVersion,
         cs: CipherSuite,
         ms: &[u8],
@@ -478,7 +476,7 @@ impl ServerSessionValue {
         age_obfuscation_offset: u32,
     ) -> Self {
         Self {
-            sni: sni.map(|dns| dns.to_owned()),
+            sni: sni.cloned(),
             version: v,
             cipher_suite: cs,
             master_secret: Zeroizing::new(PayloadU8::new(ms.to_vec())),

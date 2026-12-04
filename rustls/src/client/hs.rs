@@ -277,8 +277,10 @@ fn emit_client_hello_for_retry(
 
         // If we have no ECH state, and SNI is enabled, try to use the input server_name
         // for the SNI domain name.
-        (None, true) => match &input.server_name {
-            ServerName::DnsName(dns_name) => Some(ServerNamePayload::from(dns_name)),
+        (None, true) => match (&config.sni_hostname, &input.server_name) {
+            (Some(name), _) => crate::msgs::handshake::raw_host_name(name.as_bytes())
+                .map(ServerNamePayload::SingleRawName),
+            (None, ServerName::DnsName(dns_name)) => Some(ServerNamePayload::from(dns_name)),
             _ => None,
         },
 

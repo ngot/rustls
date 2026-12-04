@@ -1,3 +1,4 @@
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
@@ -211,6 +212,18 @@ pub struct ClientConfig {
     ///
     /// The default is true.
     pub enable_sni: bool,
+
+    /// A host name to send in the SNI extension in place of the connection's
+    /// `ServerName`, when `enable_sni` is true.
+    ///
+    /// OpenSSL sends whatever name the application sets, such as `sni.0`,
+    /// which `ServerName` rejects as a DNS name.
+    /// The certificate is still verified against the connection's `ServerName`.
+    /// The name is sent as is, so it must be 1 to 255 bytes without a NUL;
+    /// anything else is not sent.
+    ///
+    /// The default is `None`.
+    pub sni_hostname: Option<String>,
 
     /// How to output key material for debugging.  The default
     /// does nothing.

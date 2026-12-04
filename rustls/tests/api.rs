@@ -3778,6 +3778,30 @@ fn server_exposes_offered_sni() {
 }
 
 #[test]
+fn server_exposes_sni_hostname_that_is_no_dns_name() {
+    // OpenSSL sends any host name the application sets, such as `sni.0`,
+    // and a server reports it as sent; the certificate is still checked
+    // against the connection's `ServerName`.
+    let kt = KeyType::Rsa2048;
+    let provider = provider::default_provider();
+    for version in rustls::ALL_VERSIONS {
+        let mut client_config = make_client_config_with_versions(kt, &[version], &provider);
+        client_config.sni_hostname = Some("sni.0".into());
+        let mut client = ClientConnection::new(
+            Arc::new(client_config),
+            server_name("second.testserver.com"),
+        )
+        .unwrap();
+        let mut server =
+            ServerConnection::new(Arc::new(make_server_config(kt, &provider))).unwrap();
+
+        assert_eq!(None, server.server_name());
+        do_handshake(&mut client, &mut server);
+        assert_eq!(Some("sni.0"), server.server_name());
+    }
+}
+
+#[test]
 fn server_exposes_offered_sni_smashed_to_lowercase() {
     // webpki actually does this for us in its DnsName type
     let kt = KeyType::Rsa2048;

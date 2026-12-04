@@ -310,7 +310,7 @@ mod sni_resolver {
             assert!(
                 rscsni
                     .resolve(ClientHello {
-                        server_name: &Some(name),
+                        server_name: &Some(String::from(name.as_ref())),
                         signature_schemes: &[],
                         alpn: None,
                         server_cert_types: None,

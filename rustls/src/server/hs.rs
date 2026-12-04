@@ -2,7 +2,7 @@ use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use pki_types::DnsName;
+use alloc::string::String;
 
 use super::server_conn::ServerConnectionData;
 #[cfg(feature = "tls12")]
@@ -38,7 +38,7 @@ pub(super) type ServerContext<'a> = crate::common_state::Context<'a, ServerConne
 
 pub(super) fn can_resume(
     suite: SupportedCipherSuite,
-    sni: &Option<DnsName<'_>>,
+    sni: &Option<String>,
     using_ems: bool,
     resumedata: &persist::ServerSessionValue,
 ) -> bool {
@@ -154,7 +154,10 @@ impl ExtensionProcessing {
 
         let for_resume = resumedata.is_some();
         // SNI
-        if let (false, Some(ServerNamePayload::SingleDnsName(_))) = (for_resume, &hello.server_name)
+        if let (
+            false,
+            Some(ServerNamePayload::SingleDnsName(_) | ServerNamePayload::SingleRawName(_)),
+        ) = (for_resume, &hello.server_name)
         {
             self.extensions.server_name_ack = Some(());
         }
@@ -745,7 +748,10 @@ pub(super) fn process_client_hello<'m>(
     //
     // [RFC6066]: https://datatracker.ietf.org/doc/html/rfc6066#section-3
     let sni = match &client_hello.server_name {
-        Some(ServerNamePayload::SingleDnsName(dns_name)) => Some(dns_name.to_lowercase_owned()),
+        Some(ServerNamePayload::SingleDnsName(dns_name)) => {
+            Some(dns_name.to_lowercase_owned().as_ref().into())
+        }
+        Some(ServerNamePayload::SingleRawName(name)) => Some(name.clone()),
         Some(ServerNamePayload::IpAddress) => None,
         Some(ServerNamePayload::Invalid) => {
             return Err(cx.common.send_fatal_alert(
