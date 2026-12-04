@@ -954,7 +954,7 @@ fn rejects_junk() {
             0x00,
             0x02,
             0x02,
-            u8::from(AlertDescription::DecodeError)
+            u8::from(AlertDescription::UnexpectedMessage)
         ]
     );
     confirm_transmit_tls_data(server.process_tls_records(&mut []));
