@@ -827,6 +827,7 @@ fn emit_finished(
 ) {
     let vh = transcript.current_hash();
     let verify_data = secrets.server_verify_data(&vh);
+    common.finished = Some(verify_data.to_vec());
     let verify_data_payload = Payload::new(verify_data);
 
     let f = Message {
@@ -876,6 +877,8 @@ impl State<ServerConnectionData> for ExpectFinished {
                         .send_fatal_alert(AlertDescription::DecryptError, Error::DecryptError));
                 }
             };
+
+        cx.common.peer_finished = Some(expect_verify_data.to_vec());
 
         // Save connection, perhaps
         if !self.resuming && !self.session_id.is_empty() {

@@ -863,6 +863,7 @@ mod client_hello {
         let handshake_hash = flight.transcript.current_hash();
         let verify_data = key_schedule.sign_server_finish(&handshake_hash);
         let verify_data_payload = Payload::new(verify_data.as_ref());
+        cx.common.finished = Some(verify_data.as_ref().to_vec());
 
         let fin = HandshakeMessagePayload(HandshakePayload::Finished(verify_data_payload));
 
@@ -1406,6 +1407,8 @@ impl State<ServerConnectionData> for ExpectFinished {
                     .send_fatal_alert(AlertDescription::DecryptError, Error::DecryptError));
             }
         };
+
+        cx.common.peer_finished = Some(expect_verify_data.as_ref().to_vec());
 
         // Note: future derivations include Client Finished, but not the
         // main application data keying.

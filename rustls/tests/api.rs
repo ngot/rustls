@@ -3778,6 +3778,36 @@ fn server_exposes_offered_sni() {
 }
 
 #[test]
+fn finished_verify_data_matches_on_both_sides() {
+    // OpenSSL's SSL_get_finished and SSL_get_peer_finished: what one side
+    // sent is what the other received, in every version.
+    let kt = KeyType::Rsa2048;
+    let provider = provider::default_provider();
+    for version in rustls::ALL_VERSIONS {
+        let client_config = make_client_config_with_versions(kt, &[version], &provider);
+        let mut client =
+            ClientConnection::new(Arc::new(client_config), server_name("localhost")).unwrap();
+        let mut server =
+            ServerConnection::new(Arc::new(make_server_config(kt, &provider))).unwrap();
+
+        assert_eq!(None, client.finished());
+        assert_eq!(None, client.peer_finished());
+        assert_eq!(None, server.finished());
+        assert_eq!(None, server.peer_finished());
+
+        do_handshake(&mut client, &mut server);
+
+        let client_sent = client.finished().unwrap().to_vec();
+        let server_sent = server.finished().unwrap().to_vec();
+        assert!(!client_sent.is_empty());
+        assert!(!server_sent.is_empty());
+        assert_ne!(client_sent, server_sent);
+        assert_eq!(Some(client_sent.as_slice()), server.peer_finished());
+        assert_eq!(Some(server_sent.as_slice()), client.peer_finished());
+    }
+}
+
+#[test]
 fn server_exposes_sni_hostname_that_is_no_dns_name() {
     // OpenSSL sends any host name the application sets, such as `sni.0`,
     // and a server reports it as sent; the certificate is still checked

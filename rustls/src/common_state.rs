@@ -40,6 +40,8 @@ pub struct CommonState {
     pub(crate) may_send_application_data: bool,
     pub(crate) may_receive_application_data: bool,
     pub(crate) early_traffic: bool,
+    pub(crate) finished: Option<Vec<u8>>,
+    pub(crate) peer_finished: Option<Vec<u8>>,
     sent_fatal_alert: bool,
     /// If we signaled end of stream.
     pub(crate) has_sent_close_notify: bool,
@@ -77,6 +79,8 @@ impl CommonState {
             may_send_application_data: false,
             may_receive_application_data: false,
             early_traffic: false,
+            finished: None,
+            peer_finished: None,
             sent_fatal_alert: false,
             has_sent_close_notify: false,
             has_received_close_notify: false,
@@ -147,6 +151,22 @@ impl CommonState {
     /// were offered or accepted by the peer).
     pub fn alpn_protocol(&self) -> Option<&[u8]> {
         self.get_alpn_protocol()
+    }
+
+    /// The `verify_data` of the Finished message this side sent in the handshake.
+    ///
+    /// This is what OpenSSL's `SSL_get_finished` returns, and is `None` until
+    /// the message has been sent.
+    pub fn finished(&self) -> Option<&[u8]> {
+        self.finished.as_deref()
+    }
+
+    /// The `verify_data` of the Finished message the peer sent, after it was verified.
+    ///
+    /// This is what OpenSSL's `SSL_get_peer_finished` returns, and is `None`
+    /// until the message has been received.
+    pub fn peer_finished(&self) -> Option<&[u8]> {
+        self.peer_finished.as_deref()
     }
 
     /// Retrieves the ciphersuite agreed with the peer.

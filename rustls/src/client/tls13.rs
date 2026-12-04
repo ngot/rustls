@@ -1370,6 +1370,7 @@ impl State<ClientConnectionData> for ExpectFinished {
             }
         };
 
+        cx.common.peer_finished = Some(expect_verify_data.as_ref().to_vec());
         st.transcript.add_message(&m);
 
         let hash_after_handshake = st.transcript.current_hash();
@@ -1433,6 +1434,7 @@ impl State<ClientConnectionData> for ExpectFinished {
                 &st.randoms.client,
             );
 
+        cx.common.finished = Some(verify_data.as_ref().to_vec());
         emit_finished_tls13(&mut flight, &verify_data);
         flight.finish(cx.common);
 
