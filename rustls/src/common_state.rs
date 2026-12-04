@@ -53,6 +53,9 @@ pub struct CommonState {
     message_fragmenter: MessageFragmenter,
     pub(crate) received_plaintext: ChunkVecBuffer,
     pub(crate) sendable_tls: ChunkVecBuffer,
+    /// Set while the client's final flight is held back (see
+    /// `ClientConfig::hold_final_flight`).
+    pub(crate) hold_output: bool,
     queued_key_update_message: Option<Vec<u8>>,
 
     /// Protocol whose key schedule should be used. Unused for TLS < 1.3.
@@ -90,6 +93,7 @@ impl CommonState {
             message_fragmenter: MessageFragmenter::default(),
             received_plaintext: ChunkVecBuffer::new(Some(DEFAULT_RECEIVED_PLAINTEXT_LIMIT)),
             sendable_tls: ChunkVecBuffer::new(Some(DEFAULT_BUFFER_LIMIT)),
+            hold_output: false,
             queued_key_update_message: None,
             protocol: Protocol::Tcp,
             quic: quic::Quic::default(),
@@ -105,7 +109,16 @@ impl CommonState {
     ///
     /// [`Connection::write_tls`]: crate::Connection::write_tls
     pub fn wants_write(&self) -> bool {
-        !self.sendable_tls.is_empty()
+        !self.hold_output && !self.sendable_tls.is_empty()
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn write_sendable(&mut self, wr: &mut dyn std::io::Write) -> std::io::Result<usize> {
+        if self.hold_output {
+            return Ok(0);
+        }
+
+        self.sendable_tls.write_to(wr)
     }
 
     /// Returns true if the connection is currently performing the TLS handshake.

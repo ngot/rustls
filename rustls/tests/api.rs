@@ -9475,3 +9475,72 @@ fn ml_dsa() {
     let mut server = ServerConnection::new(Arc::new(server_config)).unwrap();
     do_handshake(&mut client, &mut server);
 }
+
+#[test]
+fn hold_final_flight_sends_nothing_until_release() {
+    let kt = KeyType::Rsa2048;
+    let provider = provider::default_provider();
+    let mut client_config = make_client_config(kt, &provider);
+    client_config.hold_final_flight = true;
+    let server_config = make_server_config(kt, &provider);
+    let (mut client, mut server) = make_pair_for_configs(client_config, server_config);
+
+    // Drive the handshake as far as it goes without the client's Finished.
+    for _ in 0..8 {
+        transfer(&mut client, &mut server);
+        server.process_new_packets().unwrap();
+        transfer(&mut server, &mut client);
+        client.process_new_packets().unwrap();
+    }
+
+    assert!(!client.is_handshaking());
+    assert!(server.is_handshaking());
+    assert!(!client.wants_write());
+    assert_eq!(
+        client
+            .write_tls(&mut Vec::new())
+            .unwrap(),
+        0
+    );
+
+    // Plaintext queued while held leaves with the Finished, in one flush.
+    client
+        .writer()
+        .write_all(b"hello")
+        .unwrap();
+    assert!(!client.wants_write());
+
+    client.release();
+    assert!(client.wants_write());
+
+    let mut flight = Vec::new();
+    while client.wants_write() {
+        client.write_tls(&mut flight).unwrap();
+    }
+
+    server
+        .read_tls(&mut std::io::Cursor::new(flight))
+        .unwrap();
+    server.process_new_packets().unwrap();
+    assert!(!server.is_handshaking());
+
+    let mut buf = [0u8; 5];
+    server
+        .reader()
+        .read_exact(&mut buf)
+        .unwrap();
+    assert_eq!(&buf, b"hello");
+}
+
+#[test]
+fn hold_final_flight_is_off_for_tls12() {
+    let kt = KeyType::Rsa2048;
+    let provider = provider::default_provider();
+    let mut config = make_client_config_with_versions(kt, &[&rustls::version::TLS12], &provider);
+    config.hold_final_flight = true;
+    let server_config = make_server_config(kt, &provider);
+    let (mut client, mut server) = make_pair_for_configs(config, server_config);
+
+    do_handshake(&mut client, &mut server);
+    assert!(!client.is_handshaking());
+}
