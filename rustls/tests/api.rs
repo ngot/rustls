@@ -8270,6 +8270,30 @@ fn test_pinned_ocsp_response_given_to_custom_server_cert_verifier() {
     }
 }
 
+#[test]
+fn a_client_that_sends_no_status_request_is_given_no_ocsp_response() {
+    let kt = KeyType::EcdsaP256;
+    let provider = provider::default_provider();
+
+    for version in rustls::ALL_VERSIONS {
+        let server_config = server_config_builder(&provider)
+            .with_no_client_auth()
+            .with_single_cert_with_ocsp(kt.get_chain(), kt.get_key(), b"hello-ocsp-world!".to_vec())
+            .unwrap();
+
+        let mut client_config = client_config_builder_with_versions(&[version], &provider)
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(MockServerVerifier::expects_ocsp_response(
+                b"",
+            )))
+            .with_no_client_auth();
+        client_config.send_status_request = false;
+
+        let (mut client, mut server) = make_pair_for_configs(client_config, server_config);
+        do_handshake(&mut client, &mut server);
+    }
+}
+
 #[cfg(feature = "zlib")]
 #[test]
 fn test_server_uses_cached_compressed_certificates() {

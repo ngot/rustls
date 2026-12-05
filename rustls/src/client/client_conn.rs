@@ -204,6 +204,14 @@ pub struct ClientConfig {
     /// [ClientConnection::new]: crate::client::ClientConnection::new
     pub max_fragment_size: Option<usize>,
 
+    /// Whether to send the `status_request` extension, asking the server to staple an OCSP response.
+    ///
+    /// The stapled response, if any, reaches [`ServerCertVerifier::verify_server_cert`].
+    /// The default is `true`.
+    ///
+    /// [`ServerCertVerifier::verify_server_cert`]: crate::client::danger::ServerCertVerifier::verify_server_cert
+    pub send_status_request: bool,
+
     /// How to decide what client auth certificate/keys to use.
     pub client_auth_cert_resolver: Arc<dyn ResolvesClientCert>,
 
