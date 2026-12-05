@@ -279,7 +279,9 @@ fn emit_client_hello_for_retry(
                 .supported_verify_schemes(),
         ),
         extended_master_secret_request: Some(()),
-        certificate_status_request: Some(CertificateStatusRequest::build_ocsp()),
+        certificate_status_request: config
+            .send_status_request
+            .then(CertificateStatusRequest::build_ocsp),
         protocols: extra_exts.protocols.clone(),
         ..Default::default()
     });
