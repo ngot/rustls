@@ -281,7 +281,7 @@ fn emit_client_hello_for_retry(
         // offer groups which are usable for any offered version
         named_groups: Some({
             // A group may be listed once for each version it is usable with: offer it once.
-            let mut names: Vec<NamedGroup> = Vec::new();
+            let mut names: Vec<crate::NamedGroup> = Vec::new();
             for skxg in config
                 .provider
                 .kx_groups
