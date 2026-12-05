@@ -1087,6 +1087,7 @@ impl State<ClientConnectionData> for ExpectServerDone<'_> {
             cx.common,
             &st.server_kx.kx_params,
         )?;
+        let mut started = None;
         let maybe_skxg = match &kx_params {
             ServerKeyExchangeParams::Ecdh(ecdh) => st
                 .config
@@ -1100,6 +1101,20 @@ impl State<ClientConnectionData> for ExpectServerDone<'_> {
                     .iter()
                     .find(|kxg| kxg.ffdhe_group() == Some(ffdhe_group))
                     .copied()
+                    .or_else(|| {
+                        // A group the server made up: a group of ours may still take it.
+                        st.config
+                            .provider
+                            .kx_groups
+                            .iter()
+                            .find_map(|kxg| {
+                                kxg.start_for_server_params(ffdhe_group)
+                                    .map(|kx| {
+                                        started = Some(kx);
+                                        *kxg
+                                    })
+                            })
+                    })
             }
         };
         let Some(skxg) = maybe_skxg else {
@@ -1109,7 +1124,13 @@ impl State<ClientConnectionData> for ExpectServerDone<'_> {
             ));
         };
         cx.common.kx_state = KxState::Start(skxg);
-        let kx = skxg.start()?;
+        let kx = match started {
+            Some(kx) => kx.map_err(|err| {
+                cx.common
+                    .send_fatal_alert(AlertDescription::HandshakeFailure, err)
+            })?,
+            None => skxg.start()?,
+        };
 
         // 4b.
         let mut transcript = st.transcript;

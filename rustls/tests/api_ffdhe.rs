@@ -256,6 +256,84 @@ fn non_ffdhe_kx_does_not_have_ffdhe_group() {
     assert_eq!(active.ffdhe_group(), None);
 }
 
+#[test]
+fn client_group_may_take_the_ffdhe_params_a_server_chose() {
+    let client_config = finish_client_config(
+        KeyType::Rsa2048,
+        rustls::ClientConfig::builder_with_provider(
+            CryptoProvider {
+                cipher_suites: vec![ffdhe::TLS_DHE_RSA_WITH_AES_128_GCM_SHA256],
+                kx_groups: vec![&ffdhe::TAKES_ANY_KX_GROUP],
+                ..provider::default_provider()
+            }
+            .into(),
+        )
+        .with_protocol_versions(&[&TLS12])
+        .unwrap(),
+    );
+    let server_config = finish_server_config(
+        KeyType::Rsa2048,
+        rustls::ServerConfig::builder_with_provider(
+            CryptoProvider {
+                cipher_suites: vec![ffdhe::TLS_DHE_RSA_WITH_AES_128_GCM_SHA256],
+                kx_groups: vec![&ffdhe::SERVER_MADE_UP_KX_GROUP],
+                ..provider::default_provider()
+            }
+            .into(),
+        )
+        .with_protocol_versions(&[&TLS12])
+        .unwrap(),
+    );
+
+    let (mut client, mut server) = make_pair_for_configs(client_config, server_config);
+    do_handshake(&mut client, &mut server);
+    assert_eq!(
+        client
+            .negotiated_key_exchange_group()
+            .unwrap()
+            .name(),
+        NamedGroup::FFDHE2048
+    );
+    assert_eq!(
+        ffdhe::TAKEN_BITS.load(std::sync::atomic::Ordering::SeqCst),
+        4096
+    );
+}
+
+#[test]
+fn client_group_may_refuse_the_ffdhe_params_a_server_chose() {
+    let client_config = finish_client_config(
+        KeyType::Rsa2048,
+        rustls::ClientConfig::builder_with_provider(
+            CryptoProvider {
+                cipher_suites: vec![ffdhe::TLS_DHE_RSA_WITH_AES_128_GCM_SHA256],
+                kx_groups: vec![&ffdhe::REFUSES_ANY_KX_GROUP],
+                ..provider::default_provider()
+            }
+            .into(),
+        )
+        .with_protocol_versions(&[&TLS12])
+        .unwrap(),
+    );
+    let server_config = finish_server_config(
+        KeyType::Rsa2048,
+        rustls::ServerConfig::builder_with_provider(
+            CryptoProvider {
+                cipher_suites: vec![ffdhe::TLS_DHE_RSA_WITH_AES_128_GCM_SHA256],
+                kx_groups: vec![&ffdhe::SERVER_MADE_UP_KX_GROUP],
+                ..provider::default_provider()
+            }
+            .into(),
+        )
+        .with_protocol_versions(&[&TLS12])
+        .unwrap(),
+    );
+
+    let (mut client, mut server) = make_pair_for_configs(client_config, server_config);
+    let err = do_handshake_until_error(&mut client, &mut server).unwrap_err();
+    assert!(format!("{err:?}").contains("prime too small"), "{err:?}");
+}
+
 mod ffdhe {
     use num_bigint::BigUint;
     use rustls::crypto::{
@@ -266,6 +344,43 @@ mod ffdhe {
     use rustls::{CipherSuite, NamedGroup, SupportedCipherSuite, Tls12CipherSuite, ffdhe_groups};
 
     use super::provider;
+
+    pub static TAKEN_BITS: core::sync::atomic::AtomicUsize =
+        core::sync::atomic::AtomicUsize::new(0);
+
+    /// Takes whatever group the server chose, as a client that trusts any prime would.
+    #[derive(Debug)]
+    pub struct TakesAny(pub bool);
+
+    pub static TAKES_ANY_KX_GROUP: TakesAny = TakesAny(true);
+    pub static REFUSES_ANY_KX_GROUP: TakesAny = TakesAny(false);
+
+    impl SupportedKxGroup for TakesAny {
+        fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
+            FFDHE2048_KX_GROUP.start()
+        }
+
+        fn start_for_server_params(
+            &self,
+            params: FfdheGroup<'_>,
+        ) -> Option<Result<Box<dyn ActiveKeyExchange>, rustls::Error>> {
+            if !self.0 {
+                return Some(Err(rustls::Error::General("prime too small".into())));
+            }
+            TAKEN_BITS.store(params.p.len() * 8, core::sync::atomic::Ordering::SeqCst);
+            let p: &'static [u8] = Box::leak(params.p.to_vec().into_boxed_slice());
+            let g: &'static [u8] = Box::leak(params.g.to_vec().into_boxed_slice());
+            Some(FfdheKxGroup(NamedGroup::FFDHE2048, FfdheGroup { p, g }).start())
+        }
+
+        fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
+            Some(ffdhe_groups::FFDHE2048)
+        }
+
+        fn name(&self) -> NamedGroup {
+            NamedGroup::FFDHE2048
+        }
+    }
 
     /// A test-only `CryptoProvider`, only supporting FFDHE key exchange
     pub fn ffdhe_provider() -> CryptoProvider {
@@ -282,6 +397,9 @@ mod ffdhe {
         FfdheKxGroup(NamedGroup::FFDHE2048, ffdhe_groups::FFDHE2048);
     pub const FFDHE3072_KX_GROUP: FfdheKxGroup =
         FfdheKxGroup(NamedGroup::FFDHE3072, ffdhe_groups::FFDHE3072);
+    /// A 4096-bit prime that a server offers under the name of the 2048-bit group.
+    pub const SERVER_MADE_UP_KX_GROUP: FfdheKxGroup =
+        FfdheKxGroup(NamedGroup::FFDHE2048, ffdhe_groups::FFDHE4096);
     pub const FFDHE4096_KX_GROUP: FfdheKxGroup =
         FfdheKxGroup(NamedGroup::FFDHE4096, ffdhe_groups::FFDHE4096);
 
