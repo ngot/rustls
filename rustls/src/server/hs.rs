@@ -217,14 +217,21 @@ impl ExtensionProcessing {
                 ));
             }
             let mut info = previous;
-            info.extend_from_slice(common.finished.as_deref().unwrap_or_default());
+            info.extend_from_slice(
+                common
+                    .finished
+                    .as_deref()
+                    .unwrap_or_default(),
+            );
             self.extensions.renegotiation_info = Some(PayloadU8::new(info));
         } else {
             let offered = match &hello.renegotiation_info {
                 Some(info) if !info.0.is_empty() => {
                     return Err(common.send_fatal_alert(
                         AlertDescription::HandshakeFailure,
-                        Error::General("renegotiation_info is not empty in a first handshake".into()),
+                        Error::General(
+                            "renegotiation_info is not empty in a first handshake".into(),
+                        ),
                     ));
                 }
                 Some(_) => true,

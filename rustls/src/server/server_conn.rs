@@ -714,7 +714,10 @@ mod connection {
             if !common.renegotiation_enabled || common.renegotiating || common.is_handshaking() {
                 return Err(Error::General("renegotiation is not available".into()));
             }
-            self.inner.core.data.renegotiation_config = config;
+            self.inner
+                .core
+                .data
+                .renegotiation_config = config;
             self.inner
                 .core
                 .common_state

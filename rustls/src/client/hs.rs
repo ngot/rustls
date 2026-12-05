@@ -102,7 +102,12 @@ impl ClientHelloInput {
             session_id: SessionId::empty(),
             server_name,
             prev_ech_ext: None,
-            renegotiation: Some(cx.common.finished.clone().unwrap_or_default()),
+            renegotiation: Some(
+                cx.common
+                    .finished
+                    .clone()
+                    .unwrap_or_default(),
+            ),
             config,
         })
     }
