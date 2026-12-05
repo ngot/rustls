@@ -226,3 +226,23 @@ fn a_server_without_the_legacy_versions_refuses_them() {
 fn a_client_without_the_legacy_versions_refuses_them() {
     assert_eq!(negotiate(&[&TLS12], &[&TLS11, &TLS10]), None);
 }
+
+#[test]
+fn a_record_with_another_version_is_refused() {
+    use std::io::Write;
+
+    let (client, server) = configs(&[&TLS11], &[&TLS12, &TLS11, &TLS10]);
+    let (mut c, mut s) = make_pair_for_configs(client, server);
+    do_handshake(&mut c, &mut s);
+    assert_eq!(s.protocol_version(), Some(ProtocolVersion::TLSv1_1));
+
+    c.writer().write_all(b"hello").unwrap();
+    let mut record = Vec::new();
+    c.write_tls(&mut record).unwrap();
+    // The record header is type, version, length: the negotiated version is 3.2.
+    assert_eq!(&record[1..3], &[3, 2]);
+    record[2] = 3;
+
+    s.read_tls(&mut &record[..]).unwrap();
+    assert!(s.process_new_packets().is_err());
+}
