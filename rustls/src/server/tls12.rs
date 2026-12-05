@@ -1228,7 +1228,7 @@ impl State<ServerConnectionData> for ExpectTraffic {
                 .renegotiation_config
                 .take()
                 .unwrap_or_else(|| self.config.clone());
-            cx.common.renegotiating = true;
+            cx.common.begin_renegotiation();
             return Box::new(hs::ExpectClientHello::new(
                 config,
                 ServerExtensionsInput::default(),

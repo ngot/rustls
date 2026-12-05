@@ -1633,7 +1633,7 @@ impl State<ClientConnectionData> for ExpectTraffic {
                 cx,
             )
             .and_then(|hello| {
-                cx.common.renegotiating = true;
+                cx.common.begin_renegotiation();
                 hello.start_renegotiation(input.extra_exts.clone(), cx)
             });
             cx.data.renegotiation = Some(input);

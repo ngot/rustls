@@ -75,6 +75,25 @@ pub struct CommonState {
     pub(crate) renegotiating: bool,
     /// Handshakes completed on this connection: one, plus one for each renegotiation.
     pub(crate) handshakes: u32,
+    /// Counters a caller shares to learn of renegotiation without polling the connection.
+    pub(crate) events: Option<crate::sync::Arc<HandshakeEvents>>,
+}
+
+/// Handshake progress counters, shared with a caller through
+/// [`CommonState::set_handshake_events`]. Each only grows.
+#[derive(Debug, Default)]
+pub struct HandshakeEvents {
+    /// Renegotiations started, by either side.
+    pub started: core::sync::atomic::AtomicU32,
+    /// Handshakes completed: the first, then each renegotiation.
+    pub done: core::sync::atomic::AtomicU32,
+}
+
+impl HandshakeEvents {
+    pub(crate) fn start(&self) {
+        self.started
+            .fetch_add(1, core::sync::atomic::Ordering::Release);
+    }
 }
 
 impl CommonState {
@@ -116,6 +135,23 @@ impl CommonState {
             renegotiation_enabled: false,
             renegotiating: false,
             handshakes: 0,
+            events: None,
+        }
+    }
+
+    /// Counts this connection's handshakes in `events`.
+    pub fn set_handshake_events(&mut self, events: crate::sync::Arc<HandshakeEvents>) {
+        events
+            .done
+            .store(self.handshakes, core::sync::atomic::Ordering::Release);
+        self.events = Some(events);
+    }
+
+    /// A renegotiation handshake begins.
+    pub(crate) fn begin_renegotiation(&mut self) {
+        self.renegotiating = true;
+        if let Some(events) = &self.events {
+            events.start();
         }
     }
 
@@ -585,6 +621,11 @@ impl CommonState {
         self.may_receive_application_data = true;
         self.renegotiating = false;
         self.handshakes += 1;
+        if let Some(events) = &self.events {
+            events
+                .done
+                .store(self.handshakes, core::sync::atomic::Ordering::Release);
+        }
         self.start_outgoing_traffic(sendable_plaintext);
     }
 
