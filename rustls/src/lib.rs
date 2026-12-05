@@ -436,6 +436,7 @@ mod conn;
 pub mod crypto;
 mod error;
 mod hash_hs;
+mod legacy;
 #[cfg(any(feature = "std", feature = "hashbrown"))]
 mod limited_cache;
 mod rand;
