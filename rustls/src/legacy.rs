@@ -326,13 +326,6 @@ pub fn md5_sha1(parts: &[&[u8]]) -> [u8; 36] {
     out
 }
 
-/// SHA-1, for the ECDSA and DSA signatures of the legacy versions.
-pub fn sha1(parts: &[&[u8]]) -> [u8; 20] {
-    one_shot::<Sha1>(parts)
-        .try_into()
-        .unwrap()
-}
-
 /// The TLS 1.0 and 1.1 PRF as a [`Prf`], whatever suite hash is in use.
 pub(crate) struct Prf10;
 
@@ -396,7 +389,7 @@ impl hash::Context for Ctx {
     }
 
     fn fork(&self) -> Box<dyn hash::Context> {
-        Box::new(Ctx {
+        Box::new(Self {
             md5: self.md5.clone(),
             sha1: self.sha1.clone(),
         })

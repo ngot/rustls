@@ -110,7 +110,7 @@ enum_builder! {
 
 impl ProtocolVersion {
     /// TLS1.2 for TLS1.0 and TLS1.1, which share its handshake messages and suites.
-    pub(crate) fn family(self) -> Self {
+    pub fn family(self) -> Self {
         match self.is_legacy() {
             true => Self::TLSv1_2,
             false => self,

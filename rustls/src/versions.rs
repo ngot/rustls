@@ -50,11 +50,6 @@ pub static ALL_VERSIONS: &[&SupportedProtocolVersion] = &[
     &TLS12,
 ];
 
-/// [`ALL_VERSIONS`] and the legacy TLS1.0 and TLS1.1.
-#[cfg(feature = "tls12")]
-pub static ALL_VERSIONS_WITH_LEGACY: &[&SupportedProtocolVersion] =
-    &[&TLS13, &TLS12, &TLS11, &TLS10];
-
 /// The version configuration that an application should use by default.
 ///
 /// This will be [`ALL_VERSIONS`] for now, but gives space in the future

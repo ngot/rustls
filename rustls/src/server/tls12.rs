@@ -186,7 +186,10 @@ mod client_hello {
                 .suite
                 .resolve_sig_schemes(&sigschemes_ext);
 
-            if sigschemes.is_empty() && !self.suite.is_rsa_kx() {
+            if sigschemes.is_empty()
+                && !self.suite.is_rsa_kx()
+                && !cx.common.tls12_version().is_legacy()
+            {
                 return Err(cx.common.send_fatal_alert(
                     AlertDescription::HandshakeFailure,
                     PeerIncompatible::NoSignatureSchemesInCommon,
