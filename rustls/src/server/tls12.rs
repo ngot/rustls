@@ -5,6 +5,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 pub(super) use client_hello::CompleteClientHelloHandling;
+use core::time::Duration;
+
 use pki_types::UnixTime;
 use subtle::ConstantTimeEq;
 
@@ -167,8 +169,23 @@ mod client_hello {
                 })
                 .and_then(|x| persist::ServerSessionValue::read_bytes(&x).ok())
                 .filter(|resumedata| {
+                    // A ticket is good for the lifetime its ticketer announced, counted from the
+                    // handshake that made the session: resuming it renews the ticket, not the age.
+                    let lifetime = u64::from(self.config.ticketer.lifetime());
+                    let expired = ticket_received
+                        && lifetime > 0
+                        && self
+                            .config
+                            .current_time()
+                            .is_ok_and(|now| {
+                                now.as_secs()
+                                    .saturating_sub(resumedata.creation_time_sec)
+                                    > lifetime
+                            });
+
                     // A session resumes only in the version that made it.
-                    resumedata.version == cx.common.tls12_version()
+                    !expired
+                        && resumedata.version == cx.common.tls12_version()
                         && hs::can_resume(
                             self.suite.into(),
                             &cx.data.sni,
@@ -373,11 +390,13 @@ mod client_hello {
             );
             cx.common
                 .start_encryption_tls12(&secrets, Side::Server);
+            let created = resumedata.creation_time_sec;
             cx.common.peer_certificates = resumedata.client_cert_chain;
             cx.common.handshake_kind = Some(HandshakeKind::Resumed);
 
             if self.send_ticket {
-                let now = self.config.current_time()?;
+                // The renewed ticket keeps the age of the session it renews.
+                let now = UnixTime::since_unix_epoch(Duration::from_secs(created));
 
                 emit_ticket(
                     &secrets,
