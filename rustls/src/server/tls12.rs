@@ -607,7 +607,7 @@ impl State<ServerConnectionData> for ExpectCertificate {
         let client_cert = match cert_chain.split_first() {
             None if mandatory => {
                 return Err(cx.common.send_fatal_alert(
-                    AlertDescription::CertificateRequired,
+                    AlertDescription::HandshakeFailure,
                     Error::NoCertificatesPresented,
                 ));
             }

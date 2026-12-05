@@ -109,7 +109,12 @@ fn client_verifier_no_auth_yes_root() {
                 Err(vec![
                     ErrorFromPeer::Server(Error::NoCertificatesPresented),
                     ErrorFromPeer::Client(Error::AlertReceived(
-                        AlertDescription::CertificateRequired
+                        if version.version == rustls::ProtocolVersion::TLSv1_2 {
+                            // OpenSSL sends handshake_failure in TLS 1.2.
+                            AlertDescription::HandshakeFailure
+                        } else {
+                            AlertDescription::CertificateRequired
+                        }
                     ))
                 ])
             );
