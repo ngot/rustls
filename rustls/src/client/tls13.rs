@@ -346,7 +346,8 @@ pub(super) fn fill_in_psk_binder(
     // Run a fake key_schedule to simulate what the server will do if it chooses
     // to resume.
     let key_schedule = KeyScheduleEarly::new(suite, resuming.secret());
-    let real_binder = key_schedule.resumption_psk_binder_key_and_sign_verify_data(&handshake_hash);
+    let real_binder = key_schedule
+        .resumption_psk_binder_key_and_sign_verify_data(&handshake_hash, resuming.is_external());
 
     if let HandshakePayload::ClientHello(ch) = &mut hmp.0 {
         if let Some(PresharedKeyOffer {
