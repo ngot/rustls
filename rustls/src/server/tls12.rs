@@ -1227,6 +1227,16 @@ impl State<ServerConnectionData> for ExpectTraffic {
                 .take()
                 .unwrap_or_else(|| self.config.clone());
             cx.common.begin_renegotiation();
+            if cx
+                .common
+                .events
+                .as_ref()
+                .is_some_and(|events| !events.allows())
+            {
+                return Err(Error::General(
+                    "TLS session renegotiation attack detected".into(),
+                ));
+            }
             return Box::new(hs::ExpectClientHello::new(
                 config,
                 ServerExtensionsInput::default(),
