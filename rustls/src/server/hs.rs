@@ -468,6 +468,9 @@ impl ExpectClientHello {
                 certkey
                     .as_ref()
                     .map(|key| key.get_key().algorithm()),
+                certkey
+                    .as_ref()
+                    .is_some_and(|key| key.get_key().can_rsa_decrypt()),
                 cx.common.protocol,
                 client_hello
                     .named_groups
@@ -563,6 +566,7 @@ impl ExpectClientHello {
         &self,
         selected_version: ProtocolVersion,
         sig_key_algorithm: Option<SignatureAlgorithm>,
+        key_can_decrypt: bool,
         protocol: Protocol,
         client_groups: &[NamedGroup],
         client_suites: &[CipherSuite],
@@ -613,7 +617,12 @@ impl ExpectClientHello {
             None
         };
 
-        if !ecdhe_possible && !ffdhe_possible {
+        // A static RSA suite needs no group: the client encrypts to our certificate.
+        let rsa_possible = selected_version == ProtocolVersion::TLSv1_2
+            && key_can_decrypt
+            && sig_key_algorithm == Some(SignatureAlgorithm::RSA);
+
+        if !ecdhe_possible && !ffdhe_possible && !rsa_possible {
             return Err(PeerIncompatible::NoKxGroupsInCommon);
         }
 
@@ -639,8 +648,12 @@ impl ExpectClientHello {
                 // And protocol
                 && suite.usable_for_protocol(protocol)
                 // And support one of key exchange groups
-                && (ecdhe_possible && suite.usable_for_kx_algorithm(KeyExchangeAlgorithm::ECDHE)
-                || ffdhe_possible && suite.usable_for_kx_algorithm(KeyExchangeAlgorithm::DHE))
+                && (suite.is_rsa_kx() && rsa_possible
+                    || !suite.is_rsa_kx()
+                        && (ecdhe_possible
+                            && suite.usable_for_kx_algorithm(KeyExchangeAlgorithm::ECDHE)
+                            || ffdhe_possible
+                                && suite.usable_for_kx_algorithm(KeyExchangeAlgorithm::DHE)))
             });
 
         // RFC 7919 (https://datatracker.ietf.org/doc/html/rfc7919#section-4) requires us to send
@@ -707,6 +720,14 @@ impl ExpectClientHello {
         if selected_version == ProtocolVersion::TLSv1_3 {
             // This unwrap is structurally guaranteed by the early return for `!ffdhe_possible && !ecdhe_possible`
             return Ok((*suite, *maybe_skxg.unwrap()));
+        }
+
+        // A static RSA suite uses no group; the first one stands in for the selection.
+        if suite.is_rsa_kx() {
+            return match self.config.provider.kx_groups.first() {
+                Some(skxg) => Ok((*suite, *skxg)),
+                None => Err(PeerIncompatible::NoKxGroupsInCommon),
+            };
         }
 
         // For TLS1.2, the server can unilaterally choose a DHE group if it has one and

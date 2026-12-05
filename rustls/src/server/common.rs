@@ -1,3 +1,4 @@
+use alloc::sync::Arc;
 use pki_types::CertificateDer;
 
 use crate::sign;
@@ -26,6 +27,11 @@ impl ActiveCertifiedKey<'_> {
     #[inline]
     pub(super) fn get_key(&self) -> &dyn sign::SigningKey {
         &*self.key.key
+    }
+
+    /// An owned handle on the signing key, for the static RSA key exchange.
+    pub(super) fn get_key_arc(&self) -> Arc<dyn sign::SigningKey> {
+        self.key.key.clone()
     }
 
     #[inline]

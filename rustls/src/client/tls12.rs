@@ -478,6 +478,25 @@ impl State<ClientConnectionData> for ExpectCertificateStatusOrServerKx<'_> {
                 must_issue_new_ticket: self.must_issue_new_ticket,
             })
             .handle(cx, m),
+            MessagePayload::Handshake {
+                parsed:
+                    HandshakeMessagePayload(
+                        HandshakePayload::ServerHelloDone | HandshakePayload::CertificateRequest(_),
+                    ),
+                ..
+            } if self.suite.is_rsa_kx() => Box::new(ExpectServerKx {
+                config: self.config,
+                resuming_session: self.resuming_session,
+                session_id: self.session_id,
+                server_name: self.server_name,
+                randoms: self.randoms,
+                using_ems: self.using_ems,
+                transcript: self.transcript,
+                suite: self.suite,
+                server_cert: ServerCertDetails::new(self.server_cert_chain, vec![]),
+                must_issue_new_ticket: self.must_issue_new_ticket,
+            })
+            .handle(cx, m),
             payload => Err(inappropriate_handshake_message(
                 &payload,
                 &[ContentType::Handshake],
@@ -594,6 +613,24 @@ impl State<ClientConnectionData> for ExpectServerKx<'_> {
     where
         Self: 'm,
     {
+        // A static RSA suite has no ServerKeyExchange: the server goes on to its hello done.
+        if self.suite.is_rsa_kx() {
+            return Box::new(ExpectServerDoneOrCertReq {
+                config: self.config,
+                resuming_session: self.resuming_session,
+                session_id: self.session_id,
+                server_name: self.server_name,
+                randoms: self.randoms,
+                using_ems: self.using_ems,
+                transcript: self.transcript,
+                suite: self.suite,
+                server_cert: self.server_cert,
+                server_kx: ServerKxDetails::none(),
+                must_issue_new_ticket: self.must_issue_new_ticket,
+            })
+            .handle(cx, m);
+        }
+
         let opaque_kx = require_handshake_msg!(
             m,
             HandshakeType::ServerKeyExchange,
@@ -764,6 +801,14 @@ struct ServerKxDetails {
 }
 
 impl ServerKxDetails {
+    /// Stands in for the `ServerKeyExchange` that a static RSA suite does not have.
+    fn none() -> Self {
+        Self::new(
+            Vec::new(),
+            DigitallySignedStruct::new(crate::SignatureScheme::RSA_PKCS1_SHA256, Vec::new()),
+        )
+    }
+
     fn new(params: Vec<u8>, sig: DigitallySignedStruct) -> Self {
         Self {
             kx_params: params,
@@ -1015,6 +1060,11 @@ impl State<ClientConnectionData> for ExpectServerDone<'_> {
             .split_first()
             .ok_or(Error::NoCertificatesPresented)?;
 
+        // The static RSA exchange encrypts to this certificate, after the chain has moved on.
+        let rsa_cert = suite
+            .is_rsa_kx()
+            .then(|| end_entity.clone().into_owned());
+
         let now = st.config.current_time()?;
 
         let cert_verified = st
@@ -1035,7 +1085,10 @@ impl State<ClientConnectionData> for ExpectServerDone<'_> {
         // 2.
         // Build up the contents of the signed message.
         // It's ClientHello.random || ServerHello.random || ServerKeyExchange.params
-        let sig_verified = {
+        let sig_verified = if suite.is_rsa_kx() {
+            // No signed key exchange: the certificate only has to encrypt the premaster secret.
+            verify::HandshakeSignatureValid::assertion()
+        } else {
             // Check the signature is compatible with the ciphersuite.
             let sig = &st.server_kx.kx_sig;
             let Some(sig_alg) = sig.scheme.algorithm() else {
@@ -1081,88 +1134,127 @@ impl State<ClientConnectionData> for ExpectServerDone<'_> {
             emit_certificate(&mut st.transcript, certs, cx.common);
         }
 
-        // 4a.
-        let kx_params = tls12::decode_kx_params::<ServerKeyExchangeParams>(
-            st.suite.kx,
-            cx.common,
-            &st.server_kx.kx_params,
-        )?;
-        let mut started = None;
-        let maybe_skxg = match &kx_params {
-            ServerKeyExchangeParams::Ecdh(ecdh) => st
-                .config
-                .find_kx_group(ecdh.curve_params.named_group, ProtocolVersion::TLSv1_2),
-            ServerKeyExchangeParams::Dh(dh) => {
-                let ffdhe_group = dh.as_ffdhe_group();
-
-                st.config
-                    .provider
-                    .kx_groups
-                    .iter()
-                    .find(|kxg| kxg.ffdhe_group() == Some(ffdhe_group))
-                    .copied()
-                    .or_else(|| {
-                        // A group the server made up: a group of ours may still take it.
-                        st.config
-                            .provider
-                            .kx_groups
-                            .iter()
-                            .find_map(|kxg| {
-                                kxg.start_for_server_params(ffdhe_group)
-                                    .map(|kx| {
-                                        started = Some(kx);
-                                        *kxg
-                                    })
-                            })
-                    })
-            }
-        };
-        let Some(skxg) = maybe_skxg else {
-            return Err(cx.common.send_fatal_alert(
-                AlertDescription::IllegalParameter,
-                PeerMisbehaved::SelectedUnofferedKxGroup,
-            ));
-        };
-        cx.common.kx_state = KxState::Start(skxg);
-        if let ServerKeyExchangeParams::Dh(dh) = &kx_params {
-            cx.common.ffdhe_prime_bits = Some(crate::common_state::bit_len(dh.as_ffdhe_group().p));
-        }
-        let kx = match started {
-            Some(kx) => kx.map_err(|err| {
-                cx.common
-                    .send_fatal_alert(AlertDescription::HandshakeFailure, err)
-            })?,
-            None => skxg.start()?,
-        };
-
-        // 4b.
         let mut transcript = st.transcript;
-        emit_client_kx(&mut transcript, st.suite.kx, cx.common, kx.pub_key());
-        // Note: EMS handshake hash only runs up to ClientKeyExchange.
-        let ems_seed = st
-            .using_ems
-            .then(|| transcript.current_hash());
+        let secrets = if suite.is_rsa_kx() {
+            // 4a, 4b. The premaster secret is the version and 46 random bytes, encrypted to the
+            // server certificate (RFC 5246 section 7.4.7.1).
+            let Some(encrypter) = &st.config.rsa_encrypter else {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::InternalError,
+                    Error::General("no RSA encrypter for a static RSA suite".to_owned()),
+                ));
+            };
+            let mut premaster = zeroize::Zeroizing::new([0u8; 48]);
+            premaster[..2].copy_from_slice(&[0x03, 0x03]);
+            st.config
+                .provider
+                .secure_random
+                .fill(&mut premaster[2..])?;
+            let end_entity = rsa_cert.expect("set for a static RSA suite");
+            let encrypted = encrypter.encrypt(&end_entity, &premaster[..])?;
+            // The same wire format as a DHE public value: a 16 bit length, then the bytes.
+            emit_client_kx(
+                &mut transcript,
+                KeyExchangeAlgorithm::DHE,
+                cx.common,
+                &encrypted,
+            );
+            let ems_seed = st
+                .using_ems
+                .then(|| transcript.current_hash());
 
-        // 4c.
-        if let Some(ClientAuthDetails::Verify { signer, .. }) = &st.client_auth {
-            emit_certverify(&mut transcript, signer.as_ref(), cx.common)?;
-        }
+            // 4c.
+            if let Some(ClientAuthDetails::Verify { signer, .. }) = &st.client_auth {
+                emit_certverify(&mut transcript, signer.as_ref(), cx.common)?;
+            }
 
-        // 4d. Derive secrets.
-        // An alert at this point will be sent in plaintext.  That must happen
-        // prior to the CCS, or else the peer will try to decrypt it.
-        let secrets = ConnectionSecrets::from_key_exchange(
-            kx,
-            kx_params.pub_key(),
-            ems_seed,
-            st.randoms,
-            suite,
-        )
-        .map_err(|err| {
-            cx.common
-                .send_fatal_alert(AlertDescription::IllegalParameter, err)
-        })?;
-        cx.common.kx_state.complete();
+            // 4d.
+            ConnectionSecrets::from_premaster(&premaster[..], ems_seed, st.randoms, suite)
+        } else {
+            // 4a.
+            let kx_params = tls12::decode_kx_params::<ServerKeyExchangeParams>(
+                st.suite.kx,
+                cx.common,
+                &st.server_kx.kx_params,
+            )?;
+            let mut started = None;
+            let maybe_skxg = match &kx_params {
+                ServerKeyExchangeParams::Ecdh(ecdh) => st
+                    .config
+                    .find_kx_group(ecdh.curve_params.named_group, ProtocolVersion::TLSv1_2),
+                ServerKeyExchangeParams::Dh(dh) => {
+                    let ffdhe_group = dh.as_ffdhe_group();
+
+                    st.config
+                        .provider
+                        .kx_groups
+                        .iter()
+                        .find(|kxg| kxg.ffdhe_group() == Some(ffdhe_group))
+                        .copied()
+                        .or_else(|| {
+                            // A group the server made up: a group of ours may still take it.
+                            st.config
+                                .provider
+                                .kx_groups
+                                .iter()
+                                .find_map(|kxg| {
+                                    kxg.start_for_server_params(ffdhe_group)
+                                        .map(|kx| {
+                                            started = Some(kx);
+                                            *kxg
+                                        })
+                                })
+                        })
+                }
+            };
+            let Some(skxg) = maybe_skxg else {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::IllegalParameter,
+                    PeerMisbehaved::SelectedUnofferedKxGroup,
+                ));
+            };
+            cx.common.kx_state = KxState::Start(skxg);
+            if let ServerKeyExchangeParams::Dh(dh) = &kx_params {
+                cx.common.ffdhe_prime_bits =
+                    Some(crate::common_state::bit_len(dh.as_ffdhe_group().p));
+            }
+            let kx = match started {
+                Some(kx) => kx.map_err(|err| {
+                    cx.common
+                        .send_fatal_alert(AlertDescription::HandshakeFailure, err)
+                })?,
+                None => skxg.start()?,
+            };
+
+            // 4b.
+            emit_client_kx(&mut transcript, st.suite.kx, cx.common, kx.pub_key());
+            // Note: EMS handshake hash only runs up to ClientKeyExchange.
+            let ems_seed = st
+                .using_ems
+                .then(|| transcript.current_hash());
+
+            // 4c.
+            if let Some(ClientAuthDetails::Verify { signer, .. }) = &st.client_auth {
+                emit_certverify(&mut transcript, signer.as_ref(), cx.common)?;
+            }
+
+            // 4d. Derive secrets.
+            // An alert at this point will be sent in plaintext.  That must happen
+            // prior to the CCS, or else the peer will try to decrypt it.
+            let secrets = ConnectionSecrets::from_key_exchange(
+                kx,
+                kx_params.pub_key(),
+                ems_seed,
+                st.randoms,
+                suite,
+            )
+            .map_err(|err| {
+                cx.common
+                    .send_fatal_alert(AlertDescription::IllegalParameter, err)
+            })?;
+            cx.common.kx_state.complete();
+            secrets
+        };
 
         // 4e. CCS. We are definitely going to switch on encryption.
         emit_ccs(cx.common);

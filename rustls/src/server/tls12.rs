@@ -17,6 +17,7 @@ use crate::conn::ConnectionRandoms;
 use crate::conn::kernel::{Direction, KernelContext, KernelState};
 use crate::crypto::ActiveKeyExchange;
 use crate::enums::{AlertDescription, ContentType, HandshakeType, ProtocolVersion};
+use crate::error::InvalidMessage;
 use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
 use crate::log::{debug, trace};
@@ -33,6 +34,7 @@ use crate::suites::PartiallyExtractedSecrets;
 use crate::sync::Arc;
 use crate::tls12::{self, ConnectionSecrets, Tls12CipherSuite};
 use crate::{ConnectionTrafficSecrets, verify};
+use zeroize::Zeroizing;
 
 mod client_hello {
     use pki_types::CertificateDer;
@@ -177,7 +179,7 @@ mod client_hello {
                 .suite
                 .resolve_sig_schemes(&sigschemes_ext);
 
-            if sigschemes.is_empty() {
+            if sigschemes.is_empty() && !self.suite.is_rsa_kx() {
                 return Err(cx.common.send_fatal_alert(
                     AlertDescription::HandshakeFailure,
                     PeerIncompatible::NoSignatureSchemesInCommon,
@@ -193,10 +195,13 @@ mod client_hello {
                 self.session_id = SessionId::random(self.config.provider.secure_random)?;
             }
 
-            cx.common.kx_state = KxState::Start(selected_kxg);
-            cx.common.ffdhe_prime_bits = selected_kxg
-                .ffdhe_group()
-                .map(|group| crate::common_state::bit_len(group.p));
+            let rsa = self.suite.is_rsa_kx();
+            if !rsa {
+                cx.common.kx_state = KxState::Start(selected_kxg);
+                cx.common.ffdhe_prime_bits = selected_kxg
+                    .ffdhe_group()
+                    .map(|group| crate::common_state::bit_len(group.p));
+            }
             cx.common.handshake_kind = Some(HandshakeKind::Full);
 
             let mut flight = HandshakeFlightTls12::new(&mut self.transcript);
@@ -218,13 +223,17 @@ mod client_hello {
             if let Some(ocsp_response) = ocsp_response {
                 emit_cert_status(&mut flight, ocsp_response);
             }
-            let server_kx = emit_server_kx(
-                &mut flight,
-                sigschemes,
-                selected_kxg,
-                server_key.get_key(),
-                &self.randoms,
-            )?;
+            let server_kx = if rsa {
+                ServerKx::Rsa(server_key.get_key_arc())
+            } else {
+                ServerKx::Dh(emit_server_kx(
+                    &mut flight,
+                    sigschemes,
+                    selected_kxg,
+                    server_key.get_key(),
+                    &self.randoms,
+                )?)
+            };
             let doing_client_auth = emit_certificate_req(&mut flight, &self.config)?;
             emit_server_hello_done(&mut flight);
 
@@ -502,6 +511,14 @@ mod client_hello {
     }
 }
 
+/// What a server keeps from its hello flight until the `ClientKeyExchange`.
+enum ServerKx {
+    /// A Diffie-Hellman key pair it sent the public half of.
+    Dh(Box<dyn ActiveKeyExchange>),
+    /// The static RSA exchange: the premaster secret arrives encrypted to this key.
+    Rsa(Arc<dyn crate::sign::SigningKey>),
+}
+
 // --- Process client's Certificate for client auth ---
 struct ExpectCertificate {
     config: Arc<ServerConfig>,
@@ -510,7 +527,7 @@ struct ExpectCertificate {
     session_id: SessionId,
     suite: &'static Tls12CipherSuite,
     using_ems: bool,
-    server_kx: Box<dyn ActiveKeyExchange>,
+    server_kx: ServerKx,
     send_ticket: bool,
 }
 
@@ -674,7 +691,7 @@ struct ExpectClientKx<'a> {
     session_id: SessionId,
     suite: &'static Tls12CipherSuite,
     using_ems: bool,
-    server_kx: Box<dyn ActiveKeyExchange>,
+    server_kx: ServerKx,
     client_cert: Option<CertificateChain<'a>>,
     send_ticket: bool,
 }
@@ -700,23 +717,60 @@ impl State<ServerConnectionData> for ExpectClientKx<'_> {
 
         // Complete key agreement, and set up encryption with the
         // resulting premaster secret.
-        let peer_kx_params = tls12::decode_kx_params::<ClientKeyExchangeParams>(
-            self.suite.kx,
-            cx.common,
-            client_kx.bytes(),
-        )?;
-        let secrets = ConnectionSecrets::from_key_exchange(
-            self.server_kx,
-            peer_kx_params.pub_key(),
-            ems_seed,
-            self.randoms,
-            self.suite,
-        )
-        .map_err(|err| {
-            cx.common
-                .send_fatal_alert(AlertDescription::IllegalParameter, err)
-        })?;
-        cx.common.kx_state.complete();
+        let secrets = match self.server_kx {
+            ServerKx::Dh(server_kx) => {
+                let peer_kx_params = tls12::decode_kx_params::<ClientKeyExchangeParams>(
+                    self.suite.kx,
+                    cx.common,
+                    client_kx.bytes(),
+                )?;
+                let secrets = ConnectionSecrets::from_key_exchange(
+                    server_kx,
+                    peer_kx_params.pub_key(),
+                    ems_seed,
+                    self.randoms,
+                    self.suite,
+                )
+                .map_err(|err| {
+                    cx.common
+                        .send_fatal_alert(AlertDescription::IllegalParameter, err)
+                })?;
+                cx.common.kx_state.complete();
+                secrets
+            }
+            ServerKx::Rsa(key) => {
+                let mut rd = Reader::init(client_kx.bytes());
+                let encrypted = PayloadU16::<MaybeEmpty>::read(&mut rd)
+                    .ok()
+                    .filter(|_| !rd.any_left())
+                    .ok_or_else(|| {
+                        cx.common.send_fatal_alert(
+                            AlertDescription::DecodeError,
+                            InvalidMessage::InvalidDhParams,
+                        )
+                    })?;
+
+                // RFC 5246 section 7.4.7.1: whatever is wrong with the ciphertext, go on with a
+                // random premaster secret, so that nothing but the Finished shows it.
+                let mut premaster = Zeroizing::new([0u8; 48]);
+                self.config
+                    .provider
+                    .secure_random
+                    .fill(&mut premaster[..])?;
+                if let Ok(plain) = key.rsa_decrypt(&encrypted.0) {
+                    let good = plain.len() == 48 && plain[..2] == [0x03, 0x03];
+                    if good {
+                        premaster.copy_from_slice(&plain);
+                    }
+                }
+                ConnectionSecrets::from_premaster(
+                    &premaster[..],
+                    ems_seed,
+                    self.randoms,
+                    self.suite,
+                )
+            }
+        };
 
         self.config.key_log.log(
             "CLIENT_RANDOM",

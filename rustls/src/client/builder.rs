@@ -182,6 +182,7 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
             enable_early_data: false,
             hold_final_flight: false,
             psk_provider: None,
+            rsa_encrypter: None,
             #[cfg(feature = "tls12")]
             require_ems,
             time_provider: self.time_provider,

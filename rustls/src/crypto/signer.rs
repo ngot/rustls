@@ -71,6 +71,23 @@ pub trait SigningKey: Debug + Send + Sync {
 
     /// What kind of key we have.
     fn algorithm(&self) -> SignatureAlgorithm;
+
+    /// Decrypt a `PKCS#1 v1.5` ciphertext with this RSA key, for the static RSA key exchange
+    /// (RFC 5246 section 7.4.7.1).
+    ///
+    /// An error is treated as a bad padding: the handshake goes on with a random premaster
+    /// secret, so that the failure shows only as a bad `Finished`.
+    ///
+    /// Only called when [`SigningKey::can_rsa_decrypt`] is true.
+    fn rsa_decrypt(&self, _ciphertext: &[u8]) -> Result<Vec<u8>, Error> {
+        Err(Error::General("this key cannot decrypt".into()))
+    }
+
+    /// Whether [`SigningKey::rsa_decrypt`] works, which a server needs to offer the static RSA
+    /// suites.
+    fn can_rsa_decrypt(&self) -> bool {
+        false
+    }
 }
 
 /// A thing that can sign a message.

@@ -435,9 +435,14 @@ fn emit_client_hello_for_retry(
         .provider
         .cipher_suites
         .iter()
-        .filter_map(|cs| match cs.usable_for_protocol(cx.common.protocol) {
-            true => Some(cs.suite()),
-            false => None,
+        .filter_map(|cs| {
+            match cs.usable_for_protocol(cx.common.protocol)
+            // A static RSA suite needs a way to encrypt to the certificate.
+            && (config.rsa_encrypter.is_some() || !cs.is_rsa_kx())
+            {
+                true => Some(cs.suite()),
+                false => None,
+            }
         })
         .collect();
 

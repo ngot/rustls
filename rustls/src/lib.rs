@@ -460,6 +460,8 @@ mod key_log;
 #[cfg(feature = "std")]
 mod key_log_file;
 pub mod psk;
+/// The static RSA key exchange.
+pub mod rsa_kx;
 mod suites;
 mod versions;
 mod webpki;

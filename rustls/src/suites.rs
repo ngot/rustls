@@ -145,6 +145,11 @@ impl SupportedCipherSuite {
         }
     }
 
+    /// Whether this is a TLS 1.2 static RSA suite.
+    pub(crate) fn is_rsa_kx(&self) -> bool {
+        matches!(self, Self::Tls12(inner) if inner.is_rsa_kx())
+    }
+
     /// Return the list of `KeyExchangeAlgorithm`s supported by this cipher suite.
     ///
     /// TLS 1.3 cipher suites support both ECDHE and DHE key exchange, but TLS 1.2 suites
