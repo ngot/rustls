@@ -450,9 +450,7 @@ impl ExpectClientHello {
                 .resolve(client_hello);
 
             // A TLS 1.3 server with a PSK resolver can serve a client without a certificate.
-            if certkey.is_none()
-                && !(self.config.psk_resolver.is_some() && version == ProtocolVersion::TLSv1_3)
-            {
+            if certkey.is_none() && self.config.psk_resolver.is_none() {
                 return Err(cx.common.send_fatal_alert(
                     AlertDescription::AccessDenied,
                     Error::General("no server certificate chain resolved".to_owned()),
@@ -547,9 +545,7 @@ impl ExpectClientHello {
             }
             .handle_client_hello(
                 cx,
-                certkey.ok_or_else(|| {
-                    Error::General("no server certificate chain resolved".to_owned())
-                })?,
+                certkey,
                 m,
                 client_hello,
                 skxg,
@@ -623,7 +619,16 @@ impl ExpectClientHello {
             .iter()
             .filter(|suite| {
                 // Reduce our supported ciphersuites by the certified key's algorithm.
-                sig_key_algorithm.is_none_or(|algorithm| suite.usable_for_signature_algorithm(algorithm))
+                (match suite {
+                    // A PSK suite needs a way to find the PSK, and no certificate.
+                    SupportedCipherSuite::Tls12(inner) if inner.is_psk() => {
+                        self.config.psk_resolver.is_some()
+                    }
+                    // Any other TLS 1.2 suite needs a certificate; TLS 1.3 can do without one.
+                    SupportedCipherSuite::Tls12(_) => sig_key_algorithm
+                        .is_some_and(|algorithm| suite.usable_for_signature_algorithm(algorithm)),
+                    SupportedCipherSuite::Tls13(_) => true,
+                })
                 // And version
                 && suite.version().version == selected_version
                 // And protocol

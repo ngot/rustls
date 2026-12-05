@@ -3,14 +3,14 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::common_state::{CommonState, Side};
 use crate::conn::ConnectionRandoms;
 use crate::crypto;
 use crate::crypto::cipher::{AeadKey, MessageDecrypter, MessageEncrypter, Tls12AeadAlgorithm};
 use crate::crypto::hash;
-use crate::enums::{AlertDescription, SignatureScheme};
+use crate::enums::{AlertDescription, CipherSuite, SignatureScheme};
 use crate::error::{Error, InvalidMessage};
 use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::handshake::{KeyExchangeAlgorithm, KxDecode};
@@ -52,6 +52,17 @@ pub struct Tls12CipherSuite {
 }
 
 impl Tls12CipherSuite {
+    /// Whether this is a pre-shared key suite (RFC 4279): it has no certificates and takes its
+    /// keys from a PSK the peers share.
+    pub fn is_psk(&self) -> bool {
+        matches!(
+            self.common.suite,
+            CipherSuite::TLS_PSK_WITH_AES_128_GCM_SHA256
+                | CipherSuite::TLS_PSK_WITH_AES_256_GCM_SHA384
+                | CipherSuite::TLS_PSK_WITH_CHACHA20_POLY1305_SHA256
+        )
+    }
+
     /// Resolve the set of supported [`SignatureScheme`]s from the
     /// offered signature schemes.  If we return an empty
     /// set, the handshake terminates.
@@ -135,6 +146,41 @@ impl ConnectionSecrets {
             )?;
 
         Ok(ret)
+    }
+
+    /// The secrets of a plain PSK key exchange (RFC 4279 section 2): the premaster secret is
+    /// `uint16 N, N zero bytes, uint16 N, the PSK`.
+    pub(crate) fn from_psk(
+        psk: &[u8],
+        ems_seed: Option<hash::Output>,
+        randoms: ConnectionRandoms,
+        suite: &'static Tls12CipherSuite,
+    ) -> Self {
+        let mut premaster = Zeroizing::new(Vec::with_capacity(4 + psk.len() * 2));
+        premaster.extend_from_slice(&(psk.len() as u16).to_be_bytes());
+        premaster.resize(2 + psk.len(), 0);
+        premaster.extend_from_slice(&(psk.len() as u16).to_be_bytes());
+        premaster.extend_from_slice(psk);
+
+        let mut ret = Self {
+            randoms,
+            suite,
+            master_secret: [0u8; 48],
+        };
+        let (label, seed) = match ems_seed {
+            Some(seed) => ("extended master secret", Seed::Ems(seed)),
+            None => (
+                "master secret",
+                Seed::Randoms(join_randoms(&ret.randoms.client, &ret.randoms.server)),
+            ),
+        };
+        ret.suite.prf_provider.for_secret(
+            &mut ret.master_secret,
+            &premaster,
+            label.as_bytes(),
+            seed.as_ref(),
+        );
+        ret
     }
 
     pub(crate) fn new_resume(

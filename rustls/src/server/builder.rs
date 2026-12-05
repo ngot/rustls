@@ -115,6 +115,7 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             session_storage: Arc::new(handy::NoServerSessionStorage {}),
             ticketer: Arc::new(handy::NeverProducesTickets {}),
             psk_resolver: None,
+            psk_identity_hint: Vec::new(),
             alpn_protocols: Vec::new(),
             versions: self.state.versions,
             key_log: Arc::new(NoKeyLog {}),

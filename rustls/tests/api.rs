@@ -9657,3 +9657,158 @@ fn external_psk_not_known_falls_back_to_the_certificate() {
     do_handshake(&mut client, &mut server);
     assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
 }
+
+#[derive(Debug)]
+struct HintedPsk {
+    identity: Vec<u8>,
+    secret: Vec<u8>,
+    seen_hint: std::sync::Mutex<Option<Vec<u8>>>,
+}
+
+impl rustls::psk::ProvidesClientPsk for HintedPsk {
+    fn psk(&self, _: &ServerName<'_>) -> Result<Option<rustls::psk::ExternalPsk>, Error> {
+        Ok(None)
+    }
+
+    fn psk_for_hint(
+        &self,
+        _: &ServerName<'_>,
+        hint: &[u8],
+    ) -> Result<Option<rustls::psk::ExternalPsk>, Error> {
+        *self.seen_hint.lock().unwrap() = Some(hint.to_vec());
+        Ok(Some(rustls::psk::ExternalPsk {
+            identity: self.identity.clone(),
+            secret: self.secret.clone(),
+        }))
+    }
+}
+
+/// A TLS 1.2 PSK pair: no certificates, the server sends `hint` and knows `server_psks`.
+fn psk12_pair(
+    suite: rustls::SupportedCipherSuite,
+    server_psks: &[(&[u8], &[u8])],
+    hint: &[u8],
+    identity: &[u8],
+    secret: &[u8],
+) -> (ClientConnection, ServerConnection, Arc<HintedPsk>) {
+    let kt = KeyType::Rsa2048;
+    let provider = CryptoProvider {
+        cipher_suites: vec![suite],
+        ..provider::default_provider()
+    };
+    let offer = Arc::new(HintedPsk {
+        identity: identity.to_vec(),
+        secret: secret.to_vec(),
+        seen_hint: Default::default(),
+    });
+    let mut client_config = make_client_config(kt, &provider);
+    client_config.psk_provider = Some(offer.clone());
+    let mut server_config = make_server_config(kt, &provider);
+    server_config.cert_resolver = Arc::new(rustls::server::ResolvesServerCertUsingSni::new());
+    server_config.psk_identity_hint = hint.to_vec();
+    server_config.psk_resolver = Some(Arc::new(TestPsks(
+        server_psks
+            .iter()
+            .map(|(id, secret)| (id.to_vec(), secret.to_vec()))
+            .collect(),
+    )));
+    let (client, server) = make_pair_for_configs(client_config, server_config);
+    (client, server, offer)
+}
+
+#[test]
+fn tls12_psk_suites_handshake_without_certificates() {
+    for suite in [
+        provider::cipher_suite::TLS_PSK_WITH_AES_128_GCM_SHA256,
+        provider::cipher_suite::TLS_PSK_WITH_AES_256_GCM_SHA384,
+        provider::cipher_suite::TLS_PSK_WITH_CHACHA20_POLY1305_SHA256,
+    ] {
+        let (mut client, mut server, offer) = psk12_pair(
+            suite,
+            &[(b"UserA", &[7u8; 16])],
+            b"hint-from-server",
+            b"UserA",
+            &[7u8; 16],
+        );
+        do_handshake(&mut client, &mut server);
+        assert_eq!(
+            offer
+                .seen_hint
+                .lock()
+                .unwrap()
+                .as_deref(),
+            Some(&b"hint-from-server"[..])
+        );
+        assert_eq!(
+            client.protocol_version(),
+            Some(rustls::ProtocolVersion::TLSv1_2)
+        );
+        assert_eq!(client.negotiated_cipher_suite(), Some(suite));
+        assert!(client.peer_certificates().is_none());
+
+        client
+            .writer()
+            .write_all(b"hello")
+            .unwrap();
+        transfer(&mut client, &mut server);
+        server.process_new_packets().unwrap();
+        let mut buf = [0u8; 5];
+        server
+            .reader()
+            .read_exact(&mut buf)
+            .unwrap();
+        assert_eq!(&buf, b"hello");
+    }
+}
+
+#[test]
+fn tls12_psk_without_a_hint_gives_the_client_an_empty_hint() {
+    let (mut client, mut server, offer) = psk12_pair(
+        provider::cipher_suite::TLS_PSK_WITH_AES_128_GCM_SHA256,
+        &[(b"UserA", &[7u8; 16])],
+        b"",
+        b"UserA",
+        &[7u8; 16],
+    );
+    do_handshake(&mut client, &mut server);
+    assert_eq!(
+        offer
+            .seen_hint
+            .lock()
+            .unwrap()
+            .as_deref(),
+        Some(&b""[..])
+    );
+}
+
+#[test]
+fn tls12_psk_with_a_wrong_secret_fails_the_handshake() {
+    let (mut client, mut server, _) = psk12_pair(
+        provider::cipher_suite::TLS_PSK_WITH_AES_128_GCM_SHA256,
+        &[(b"UserA", &[7u8; 16])],
+        b"",
+        b"UserA",
+        &[8u8; 16],
+    );
+    assert!(do_handshake_until_error(&mut client, &mut server).is_err());
+}
+
+#[test]
+fn tls12_psk_with_an_unknown_identity_is_an_unknown_psk_identity_alert() {
+    let (mut client, mut server, _) = psk12_pair(
+        provider::cipher_suite::TLS_PSK_WITH_AES_128_GCM_SHA256,
+        &[(b"UserA", &[7u8; 16])],
+        b"",
+        b"Nobody",
+        &[7u8; 16],
+    );
+    let err = do_handshake_until_error(&mut client, &mut server).unwrap_err();
+    assert!(matches!(err, ErrorFromPeer::Server(_)), "{err:?}");
+    transfer(&mut server, &mut client);
+    assert_eq!(
+        client
+            .process_new_packets()
+            .unwrap_err(),
+        Error::AlertReceived(AlertDescription::UnknownPSKIdentity)
+    );
+}

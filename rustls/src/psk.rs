@@ -35,6 +35,19 @@ pub trait ProvidesClientPsk: Debug + Send + Sync {
     /// The PSK to offer to `server_name`, `Ok(None)` to offer none, or an error that fails the
     /// handshake.
     fn psk(&self, server_name: &ServerName<'_>) -> Result<Option<ExternalPsk>, Error>;
+
+    /// The PSK to use in a TLS 1.2 handshake, once the server has sent its identity `hint`
+    /// (RFC 4279 section 2; empty when it sent none).
+    ///
+    /// Defaults to [`ProvidesClientPsk::psk`].
+    fn psk_for_hint(
+        &self,
+        server_name: &ServerName<'_>,
+        hint: &[u8],
+    ) -> Result<Option<ExternalPsk>, Error> {
+        let _ = hint;
+        self.psk(server_name)
+    }
 }
 
 /// How a server finds the secret of a PSK identity a client offers.

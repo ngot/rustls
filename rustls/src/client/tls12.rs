@@ -21,12 +21,13 @@ use crate::enums::{AlertDescription, ContentType, HandshakeType, ProtocolVersion
 use crate::error::{Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
 use crate::log::{debug, trace, warn};
-use crate::msgs::base::{Payload, PayloadU8, PayloadU16};
+use crate::msgs::base::{MaybeEmpty, Payload, PayloadU8, PayloadU16};
 use crate::msgs::ccs::ChangeCipherSpecPayload;
+use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::handshake::{
     CertificateChain, ClientDhParams, ClientEcdhParams, ClientKeyExchangeParams,
     HandshakeMessagePayload, HandshakePayload, NewSessionTicketPayload,
-    NewSessionTicketPayloadTls13, ServerKeyExchangeParams, SessionId,
+    NewSessionTicketPayloadTls13, ServerKeyExchangeParams, ServerKeyExchangePayload, SessionId,
 };
 use crate::msgs::message::{Message, MessagePayload};
 use crate::msgs::persist;
@@ -205,6 +206,18 @@ mod server_hello {
             }
 
             cx.common.handshake_kind = Some(HandshakeKind::Full);
+            if suite.is_psk() {
+                return Ok(Box::new(ExpectPskServerDone {
+                    config,
+                    session_id: server_hello.session_id,
+                    server_name,
+                    randoms: self.randoms,
+                    using_ems,
+                    transcript: self.transcript,
+                    suite,
+                    hint: Vec::new(),
+                }));
+            }
             Ok(Box::new(ExpectCertificate {
                 config,
                 resuming_session: None,
@@ -218,6 +231,130 @@ mod server_hello {
                 must_issue_new_ticket,
             }))
         }
+    }
+}
+
+// --- A PSK suite (RFC 4279): an optional identity hint, then ServerHelloDone ---
+struct ExpectPskServerDone {
+    config: Arc<ClientConfig>,
+    session_id: SessionId,
+    server_name: ServerName<'static>,
+    randoms: ConnectionRandoms,
+    using_ems: bool,
+    transcript: HandshakeHash,
+    suite: &'static Tls12CipherSuite,
+    hint: Vec<u8>,
+}
+
+impl State<ClientConnectionData> for ExpectPskServerDone {
+    fn handle<'m>(
+        mut self: Box<Self>,
+        cx: &mut ClientContext<'_>,
+        m: Message<'m>,
+    ) -> hs::NextStateOrError<'m>
+    where
+        Self: 'm,
+    {
+        match &m.payload {
+            MessagePayload::Handshake {
+                parsed:
+                    HandshakeMessagePayload(HandshakePayload::ServerKeyExchange(
+                        ServerKeyExchangePayload::Unknown(body),
+                    )),
+                ..
+            } => {
+                let mut rd = Reader::init(body.bytes());
+                self.hint = PayloadU16::<MaybeEmpty>::read(&mut rd)
+                    .and_then(|hint| {
+                        rd.expect_empty("PskIdentityHint")
+                            .map(|()| hint.0)
+                    })
+                    .map_err(|err| {
+                        cx.common
+                            .send_fatal_alert(AlertDescription::DecodeError, err)
+                    })?;
+                self.transcript.add_message(&m);
+                return Ok(self);
+            }
+            MessagePayload::Handshake {
+                parsed: HandshakeMessagePayload(HandshakePayload::ServerHelloDone),
+                ..
+            } => {}
+            payload => {
+                return Err(inappropriate_handshake_message(
+                    payload,
+                    &[ContentType::Handshake],
+                    &[
+                        HandshakeType::ServerKeyExchange,
+                        HandshakeType::ServerHelloDone,
+                    ],
+                ));
+            }
+        }
+        let mut st = *self;
+        st.transcript.add_message(&m);
+        cx.common.check_aligned_handshake()?;
+
+        let provider = st
+            .config
+            .psk_provider
+            .as_ref()
+            .ok_or_else(|| Error::General("PSK suite without a PSK provider".to_owned()))?;
+        let psk = provider
+            .psk_for_hint(&st.server_name, &st.hint)?
+            .ok_or_else(|| {
+                cx.common.send_fatal_alert(
+                    AlertDescription::HandshakeFailure,
+                    Error::General("no PSK for the server".to_owned()),
+                )
+            })?;
+
+        let mut transcript = st.transcript;
+        let mut body = Vec::new();
+        PayloadU16::<MaybeEmpty>::new(psk.identity).encode(&mut body);
+        let ckx = Message {
+            version: ProtocolVersion::TLSv1_2,
+            payload: MessagePayload::handshake(HandshakeMessagePayload(
+                HandshakePayload::ClientKeyExchange(Payload::new(body)),
+            )),
+        };
+        transcript.add_message(&ckx);
+        cx.common.send_msg(ckx, false);
+        let ems_seed = st
+            .using_ems
+            .then(|| transcript.current_hash());
+
+        let secrets = ConnectionSecrets::from_psk(&psk.secret, ems_seed, st.randoms, st.suite);
+        emit_ccs(cx.common);
+        st.config.key_log.log(
+            "CLIENT_RANDOM",
+            &secrets.randoms.client,
+            &secrets.master_secret,
+        );
+        cx.common
+            .start_encryption_tls12(&secrets, Side::Client);
+        cx.common
+            .record_layer
+            .start_encrypting();
+        emit_finished(&secrets, &mut transcript, cx.common);
+
+        Ok(Box::new(ExpectCcs {
+            config: st.config,
+            secrets,
+            resuming_session: None,
+            session_id: st.session_id,
+            server_name: st.server_name,
+            using_ems: st.using_ems,
+            transcript,
+            ticket: None,
+            resuming: false,
+            cert_verified: verify::ServerCertVerified::assertion(),
+            sig_verified: verify::HandshakeSignatureValid::assertion(),
+        }))
+    }
+
+    fn into_owned(self: Box<Self>) -> hs::NextState<'static> {
+        self
     }
 }
 
