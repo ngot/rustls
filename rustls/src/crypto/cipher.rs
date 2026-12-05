@@ -107,8 +107,16 @@ impl std::error::Error for UnsupportedOperationError {}
 
 /// How a TLS1.2 `key_block` is partitioned.
 ///
-/// Note: ciphersuites with non-zero `mac_key_length` are  not currently supported.
+/// A suite with a non-zero `mac_key_len` (a CBC suite) gets the client and
+/// server MAC keys ahead of the encryption keys, as RFC 5246 6.3 lays out the block.
+/// Its `encrypter` and `decrypter` then receive a key of `mac_key_len + enc_key_len`
+/// bytes: the MAC key, then the encryption key.
 pub struct KeyBlockShape {
+    /// How long the MAC keys are (`mac_key_length` in [RFC5246 A.6]); zero for AEAD suites.
+    ///
+    /// [RFC5246 A.6]: <https://www.rfc-editor.org/rfc/rfc5246#appendix-A.6>
+    pub mac_key_len: usize,
+
     /// How long keys are.
     ///
     /// `enc_key_length` terminology is from the standard ([RFC5246 A.6]).
@@ -286,14 +294,14 @@ const TLS12_AAD_SIZE: usize = 8 + 1 + 2 + 2;
 ///
 /// This is a value type for a byte string up to `AeadKey::MAX_LEN` bytes in length.
 pub struct AeadKey {
-    buf: [u8; Self::MAX_LEN],
+    buf: [u8; Self::BUF_LEN],
     used: usize,
 }
 
 impl AeadKey {
     #[cfg(feature = "tls12")]
     pub(crate) fn new(buf: &[u8]) -> Self {
-        debug_assert!(buf.len() <= Self::MAX_LEN);
+        debug_assert!(buf.len() <= Self::BUF_LEN);
         let mut key = Self::from([0u8; Self::MAX_LEN]);
         key.buf[..buf.len()].copy_from_slice(buf);
         key.used = buf.len();
@@ -310,6 +318,9 @@ impl AeadKey {
 
     /// Largest possible AEAD key in the ciphersuites we support.
     pub(crate) const MAX_LEN: usize = 32;
+
+    /// Room for a CBC suite's MAC key ahead of its encryption key (48 + 32).
+    const BUF_LEN: usize = 96;
 }
 
 impl Drop for AeadKey {
@@ -326,8 +337,10 @@ impl AsRef<[u8]> for AeadKey {
 
 impl From<[u8; Self::MAX_LEN]> for AeadKey {
     fn from(bytes: [u8; Self::MAX_LEN]) -> Self {
+        let mut buf = [0u8; Self::BUF_LEN];
+        buf[..Self::MAX_LEN].copy_from_slice(&bytes);
         Self {
-            buf: bytes,
+            buf,
             used: Self::MAX_LEN,
         }
     }

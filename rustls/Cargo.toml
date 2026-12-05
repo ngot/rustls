@@ -84,6 +84,11 @@ path = "tests/runners/api_ffdhe.rs"
 required-features = ["tls12"]
 
 [[test]]
+name = "api_mac_key"
+path = "tests/runners/api_mac_key.rs"
+required-features = ["tls12"]
+
+[[test]]
 name = "bogo"
 path = "tests/bogo.rs"
 
