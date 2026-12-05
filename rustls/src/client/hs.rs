@@ -284,7 +284,7 @@ fn emit_client_hello_for_retry(
                 .provider
                 .kx_groups
                 .iter()
-                .filter(|skxg| supported_versions.any(|v| skxg.usable_for_version(v)))
+                .filter(|skxg| supported_versions.any(|v| skxg.usable_for_version(v.family())))
                 .map(|skxg| skxg.name())
                 .collect(),
         ),
