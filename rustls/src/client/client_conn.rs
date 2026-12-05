@@ -973,8 +973,13 @@ impl ConnectionCore<ClientConnectionData> {
     /// Sends a ClientHello over the established connection.
     pub(crate) fn start_renegotiation(&mut self) -> Result<(), Error> {
         let common = &self.common_state;
-        if !common.renegotiation_enabled || common.renegotiating || common.is_handshaking() {
-            return Err(Error::General("renegotiation is not available".into()));
+        if !common.renegotiation_enabled {
+            return Err(Error::General(
+                "renegotiation is not enabled for this connection".into(),
+            ));
+        }
+        if common.renegotiating || common.is_handshaking() {
+            return Err(Error::General("a handshake is running".into()));
         }
         let Some(input) = self.data.renegotiation.take() else {
             return Err(Error::General("renegotiation is not available".into()));

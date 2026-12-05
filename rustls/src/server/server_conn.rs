@@ -711,8 +711,13 @@ mod connection {
             config: Option<Arc<ServerConfig>>,
         ) -> Result<(), Error> {
             let common = &mut self.inner.core.common_state;
-            if !common.renegotiation_enabled || common.renegotiating || common.is_handshaking() {
-                return Err(Error::General("renegotiation is not available".into()));
+            if !common.renegotiation_enabled {
+                return Err(Error::General(
+                    "renegotiation is not enabled for this connection".into(),
+                ));
+            }
+            if common.renegotiating || common.is_handshaking() {
+                return Err(Error::General("a handshake is running".into()));
             }
             self.inner
                 .core
