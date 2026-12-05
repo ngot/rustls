@@ -194,6 +194,9 @@ mod client_hello {
             }
 
             cx.common.kx_state = KxState::Start(selected_kxg);
+            cx.common.ffdhe_prime_bits = selected_kxg
+                .ffdhe_group()
+                .map(|group| crate::common_state::bit_len(group.p));
             cx.common.handshake_kind = Some(HandshakeKind::Full);
 
             let mut flight = HandshakeFlightTls12::new(&mut self.transcript);

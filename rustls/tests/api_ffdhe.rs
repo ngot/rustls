@@ -298,6 +298,8 @@ fn client_group_may_take_the_ffdhe_params_a_server_chose() {
         ffdhe::TAKEN_BITS.load(std::sync::atomic::Ordering::SeqCst),
         4096
     );
+    assert_eq!(client.negotiated_ffdhe_prime_bits(), Some(4096));
+    assert_eq!(server.negotiated_ffdhe_prime_bits(), Some(4096));
 }
 
 #[test]

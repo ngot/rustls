@@ -35,6 +35,7 @@ pub struct CommonState {
     pub(crate) record_layer: record_layer::RecordLayer,
     pub(crate) suite: Option<SupportedCipherSuite>,
     pub(crate) kx_state: KxState,
+    pub(crate) ffdhe_prime_bits: Option<usize>,
     pub(crate) alpn_protocol: Option<ProtocolName>,
     pub(crate) aligned_handshake: bool,
     pub(crate) may_send_application_data: bool,
@@ -77,6 +78,7 @@ impl CommonState {
             record_layer: record_layer::RecordLayer::new(),
             suite: None,
             kx_state: KxState::default(),
+            ffdhe_prime_bits: None,
             alpn_protocol: None,
             aligned_handshake: true,
             may_send_application_data: false,
@@ -203,6 +205,14 @@ impl CommonState {
             KxState::Complete(group) => Some(group),
             _ => None,
         }
+    }
+
+    /// The size in bits of the prime of the finite-field Diffie-Hellman group a TLS 1.2 handshake
+    /// used, whether it is an RFC 7919 group or one the server chose.
+    ///
+    /// This returns `None` when the handshake used no such group, and for a resumed session.
+    pub fn negotiated_ffdhe_prime_bits(&self) -> Option<usize> {
+        self.ffdhe_prime_bits
     }
 
     /// Retrieves the protocol version agreed with the peer.
@@ -1167,3 +1177,11 @@ pub(crate) type HandshakeFlightTls13<'a> = HandshakeFlight<'a, true>;
 
 const DEFAULT_RECEIVED_PLAINTEXT_LIMIT: usize = 16 * 1024;
 pub(crate) const DEFAULT_BUFFER_LIMIT: usize = 64 * 1024;
+
+/// The number of bits in a big-endian unsigned integer.
+pub(crate) fn bit_len(be: &[u8]) -> usize {
+    match be.iter().position(|b| *b != 0) {
+        Some(at) => (be.len() - at) * 8 - be[at].leading_zeros() as usize,
+        None => 0,
+    }
+}
