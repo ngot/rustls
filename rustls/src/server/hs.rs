@@ -355,48 +355,81 @@ impl ExpectClientHello {
         let tls13_enabled = self
             .config
             .supports_version(ProtocolVersion::TLSv1_3, cx.common.protocol);
-        let tls12_enabled = self
-            .config
-            .supports_version(ProtocolVersion::TLSv1_2, cx.common.protocol)
-            && !self.previous_hello.is_some();
+        // The TLS1.2 family, highest first, that our config enables.
+        let family = [
+            ProtocolVersion::TLSv1_2,
+            ProtocolVersion::TLSv1_1,
+            ProtocolVersion::TLSv1_0,
+        ]
+        .map(|v| {
+            self.config
+                .supports_version(v, cx.common.protocol)
+                && !self.previous_hello.is_some()
+        });
+        let tls12_enabled = family[0];
+        let highest_enabled_up_to = |limit: ProtocolVersion, offered: [bool; 3]| {
+            [
+                ProtocolVersion::TLSv1_2,
+                ProtocolVersion::TLSv1_1,
+                ProtocolVersion::TLSv1_0,
+            ]
+            .into_iter()
+            .zip(family)
+            .zip(offered)
+            .find_map(|((v, enabled), offered)| {
+                (enabled && offered && u16::from(v) <= u16::from(limit)).then_some(v)
+            })
+        };
+        // The version ClientRandom premaster checks use, RFC 5246 section 7.4.7.1.
+        cx.data.client_hello_version = Some(client_hello.client_version);
 
         // Are we doing TLS1.3?
         let version = if let Some(versions) = &client_hello.supported_versions {
             if versions.tls13 && tls13_enabled {
                 ProtocolVersion::TLSv1_3
-            } else if !versions.tls12 || !tls12_enabled {
+            } else if let Some(found) = highest_enabled_up_to(
+                ProtocolVersion::TLSv1_2,
+                [versions.tls12, versions.tls11, versions.tls10],
+            ) {
+                if cx.common.is_quic() {
+                    return Err(cx.common.send_fatal_alert(
+                        AlertDescription::ProtocolVersion,
+                        PeerIncompatible::Tls13RequiredForQuic,
+                    ));
+                }
+                found
+            } else {
                 return Err(cx.common.send_fatal_alert(
                     AlertDescription::ProtocolVersion,
                     PeerIncompatible::Tls12NotOfferedOrEnabled,
                 ));
-            } else if cx.common.is_quic() {
-                return Err(cx.common.send_fatal_alert(
-                    AlertDescription::ProtocolVersion,
-                    PeerIncompatible::Tls13RequiredForQuic,
-                ));
-            } else {
-                ProtocolVersion::TLSv1_2
             }
-        } else if u16::from(client_hello.client_version) < u16::from(ProtocolVersion::TLSv1_2) {
-            return Err(cx.common.send_fatal_alert(
-                AlertDescription::ProtocolVersion,
-                PeerIncompatible::Tls12NotOffered,
-            ));
         } else if cx.common.is_quic() {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::ProtocolVersion,
                 PeerIncompatible::Tls13RequiredForQuic,
             ));
-        } else if !tls12_enabled && tls13_enabled {
+        } else if let Some(found) = highest_enabled_up_to(client_hello.client_version, [true; 3]) {
+            found
+        } else if u16::from(client_hello.client_version) < u16::from(ProtocolVersion::TLSv1_0) {
+            return Err(cx.common.send_fatal_alert(
+                AlertDescription::ProtocolVersion,
+                PeerIncompatible::Tls12NotOffered,
+            ));
+        } else if tls13_enabled && !tls12_enabled {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::ProtocolVersion,
                 PeerIncompatible::SupportedVersionsExtensionRequired,
             ));
         } else {
-            ProtocolVersion::TLSv1_2
+            return Err(cx.common.send_fatal_alert(
+                AlertDescription::ProtocolVersion,
+                PeerIncompatible::Tls12NotOffered,
+            ));
         };
 
         cx.common.negotiated_version = Some(version);
+        cx.common.record_layer.wire_version = version.is_legacy().then_some(version);
 
         // We communicate to the upper layer what kind of key they should choose
         // via the sigschemes value.  Clients tend to treat this extension
@@ -507,7 +540,7 @@ impl ExpectClientHello {
         cx.common.kx_state = KxState::Start(skxg);
 
         // Start handshake hash.
-        let starting_hash = suite.hash_provider();
+        let starting_hash = suite.hash_provider_for(version);
         let transcript = match self.transcript {
             HandshakeHashOrBuffer::Buffer(inner) => inner.start_hash(starting_hash),
             HandshakeHashOrBuffer::Hash(inner)
@@ -586,7 +619,8 @@ impl ExpectClientHello {
                 .kx_groups
                 .iter()
                 .find(|skxg| {
-                    skxg.usable_for_version(selected_version) && skxg.name() == *offered_group
+                    skxg.usable_for_version(selected_version.family())
+                        && skxg.name() == *offered_group
                 });
 
             match offered_group.key_exchange_algorithm() {
@@ -602,7 +636,7 @@ impl ExpectClientHello {
             supported_groups.push(supported);
         }
 
-        let first_supported_dhe_kxg = if selected_version == ProtocolVersion::TLSv1_2 {
+        let first_supported_dhe_kxg = if selected_version.family() == ProtocolVersion::TLSv1_2 {
             // https://datatracker.ietf.org/doc/html/rfc7919#section-4 (paragraph 2)
             let first_supported_dhe_kxg = self
                 .config
@@ -618,7 +652,7 @@ impl ExpectClientHello {
         };
 
         // A static RSA suite needs no group: the client encrypts to our certificate.
-        let rsa_possible = selected_version == ProtocolVersion::TLSv1_2
+        let rsa_possible = selected_version.family() == ProtocolVersion::TLSv1_2
             && key_can_decrypt
             && sig_key_algorithm == Some(SignatureAlgorithm::RSA);
 
@@ -644,7 +678,10 @@ impl ExpectClientHello {
                     SupportedCipherSuite::Tls13(_) => true,
                 })
                 // And version
-                && suite.version().version == selected_version
+                && suite.version().version == selected_version.family()
+                // TLS1.0 and TLS1.1 take only the SHA-1 CBC suites
+                && (!selected_version.is_legacy()
+                    || suite.tls12().is_some_and(|s| s.usable_before_tls12()))
                 // And protocol
                 && suite.usable_for_protocol(protocol)
                 // And support one of key exchange groups
@@ -845,17 +882,27 @@ pub(super) fn process_client_hello<'m>(
         return Err(PeerMisbehaved::ServerNameDifferedOnRetry.into());
     }
 
-    let sig_schemes = client_hello
-        .signature_schemes
-        .as_ref()
-        .ok_or_else(|| {
-            cx.common.send_fatal_alert(
+    let sig_schemes = match &client_hello.signature_schemes {
+        Some(schemes) => schemes.to_owned(),
+        // TLS1.0 and TLS1.1 clients have no such extension; they take SHA-1 with RSA or ECDSA
+        // (RFC 5246 section 7.4.1.4.1).
+        None if u16::from(client_hello.client_version) < u16::from(ProtocolVersion::TLSv1_2)
+            && client_hello.supported_versions.is_none() =>
+        {
+            alloc::vec![
+                SignatureScheme::RSA_PKCS1_SHA1,
+                SignatureScheme::ECDSA_SHA1_Legacy
+            ]
+        }
+        None => {
+            return Err(cx.common.send_fatal_alert(
                 AlertDescription::HandshakeFailure,
                 PeerIncompatible::SignatureAlgorithmsExtensionRequired,
-            )
-        })?;
+            ));
+        }
+    };
 
-    Ok((client_hello, sig_schemes.to_owned()))
+    Ok((client_hello, sig_schemes))
 }
 
 pub(crate) enum HandshakeHashOrBuffer {

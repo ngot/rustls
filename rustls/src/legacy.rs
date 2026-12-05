@@ -33,9 +33,9 @@ impl Block for Md5 {
 
     fn compress(&mut self, block: &[u8; 64]) {
         const S: [u32; 64] = [
-            7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14,
-            20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11,
-            16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+            7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20,
+            5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+            6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
         ];
         let mut m = [0u32; 16];
         for (word, chunk) in m.iter_mut().zip(block.chunks_exact(4)) {
@@ -68,20 +68,78 @@ impl Block for Md5 {
     fn digest(&self, tail: &[u8], total: u64) -> Vec<u8> {
         let mut state = self.clone();
         pad(&mut state, tail, total, false);
-        state.0.iter().flat_map(|w| w.to_le_bytes()).collect()
+        state
+            .0
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect()
     }
 }
 
 const K: [u32; 64] = [
-    0xd76a_a478, 0xe8c7_b756, 0x2420_70db, 0xc1bd_ceee, 0xf57c_0faf, 0x4787_c62a, 0xa830_4613,
-    0xfd46_9501, 0x6980_98d8, 0x8b44_f7af, 0xffff_5bb1, 0x895c_d7be, 0x6b90_1122, 0xfd98_7193,
-    0xa679_438e, 0x49b4_0821, 0xf61e_2562, 0xc040_b340, 0x265e_5a51, 0xe9b6_c7aa, 0xd62f_105d,
-    0x0244_1453, 0xd8a1_e681, 0xe7d3_fbc8, 0x21e1_cde6, 0xc337_07d6, 0xf4d5_0d87, 0x455a_14ed,
-    0xa9e3_e905, 0xfcef_a3f8, 0x676f_02d9, 0x8d2a_4c8a, 0xfffa_3942, 0x8771_f681, 0x6d9d_6122,
-    0xfde5_380c, 0xa4be_ea44, 0x4bde_cfa9, 0xf6bb_4b60, 0xbebf_bc70, 0x289b_7ec6, 0xeaa1_27fa,
-    0xd4ef_3085, 0x0488_1d05, 0xd9d4_d039, 0xe6db_99e5, 0x1fa2_7cf8, 0xc4ac_5665, 0xf429_2244,
-    0x432a_ff97, 0xab94_23a7, 0xfc93_a039, 0x655b_59c3, 0x8f0c_cc92, 0xffef_f47d, 0x8584_5dd1,
-    0x6fa8_7e4f, 0xfe2c_e6e0, 0xa301_4314, 0x4e08_11a1, 0xf753_7e82, 0xbd3a_f235, 0x2ad7_d2bb,
+    0xd76a_a478,
+    0xe8c7_b756,
+    0x2420_70db,
+    0xc1bd_ceee,
+    0xf57c_0faf,
+    0x4787_c62a,
+    0xa830_4613,
+    0xfd46_9501,
+    0x6980_98d8,
+    0x8b44_f7af,
+    0xffff_5bb1,
+    0x895c_d7be,
+    0x6b90_1122,
+    0xfd98_7193,
+    0xa679_438e,
+    0x49b4_0821,
+    0xf61e_2562,
+    0xc040_b340,
+    0x265e_5a51,
+    0xe9b6_c7aa,
+    0xd62f_105d,
+    0x0244_1453,
+    0xd8a1_e681,
+    0xe7d3_fbc8,
+    0x21e1_cde6,
+    0xc337_07d6,
+    0xf4d5_0d87,
+    0x455a_14ed,
+    0xa9e3_e905,
+    0xfcef_a3f8,
+    0x676f_02d9,
+    0x8d2a_4c8a,
+    0xfffa_3942,
+    0x8771_f681,
+    0x6d9d_6122,
+    0xfde5_380c,
+    0xa4be_ea44,
+    0x4bde_cfa9,
+    0xf6bb_4b60,
+    0xbebf_bc70,
+    0x289b_7ec6,
+    0xeaa1_27fa,
+    0xd4ef_3085,
+    0x0488_1d05,
+    0xd9d4_d039,
+    0xe6db_99e5,
+    0x1fa2_7cf8,
+    0xc4ac_5665,
+    0xf429_2244,
+    0x432a_ff97,
+    0xab94_23a7,
+    0xfc93_a039,
+    0x655b_59c3,
+    0x8f0c_cc92,
+    0xffef_f47d,
+    0x8584_5dd1,
+    0x6fa8_7e4f,
+    0xfe2c_e6e0,
+    0xa301_4314,
+    0x4e08_11a1,
+    0xf753_7e82,
+    0xbd3a_f235,
+    0x2ad7_d2bb,
     0xeb86_d391,
 ];
 
@@ -92,7 +150,13 @@ impl Block for Sha1 {
     const OUT: usize = 20;
 
     fn new() -> Self {
-        Self([0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0])
+        Self([
+            0x6745_2301,
+            0xefcd_ab89,
+            0x98ba_dcfe,
+            0x1032_5476,
+            0xc3d2_e1f0,
+        ])
     }
 
     fn compress(&mut self, block: &[u8; 64]) {
@@ -131,7 +195,11 @@ impl Block for Sha1 {
     fn digest(&self, tail: &[u8], total: u64) -> Vec<u8> {
         let mut state = self.clone();
         pad(&mut state, tail, total, true);
-        state.0.iter().flat_map(|w| w.to_be_bytes()).collect()
+        state
+            .0
+            .iter()
+            .flat_map(|w| w.to_be_bytes())
+            .collect()
     }
 }
 
@@ -174,7 +242,8 @@ impl<B: Block> Incremental<B> {
         self.total += data.len() as u64;
         if !self.tail.is_empty() {
             let take = (64 - self.tail.len()).min(data.len());
-            self.tail.extend_from_slice(&data[..take]);
+            self.tail
+                .extend_from_slice(&data[..take]);
             data = &data[take..];
             if self.tail.len() < 64 {
                 return;
@@ -185,13 +254,16 @@ impl<B: Block> Incremental<B> {
         }
         let mut blocks = data.chunks_exact(64);
         for block in &mut blocks {
-            self.state.compress(block.try_into().unwrap());
+            self.state
+                .compress(block.try_into().unwrap());
         }
-        self.tail.extend_from_slice(blocks.remainder());
+        self.tail
+            .extend_from_slice(blocks.remainder());
     }
 
     fn finish(&self) -> Vec<u8> {
-        self.state.digest(&self.tail, self.total)
+        self.state
+            .digest(&self.tail, self.total)
     }
 }
 
@@ -256,7 +328,9 @@ pub fn md5_sha1(parts: &[&[u8]]) -> [u8; 36] {
 
 /// SHA-1, for the ECDSA and DSA signatures of the legacy versions.
 pub fn sha1(parts: &[&[u8]]) -> [u8; 20] {
-    one_shot::<Sha1>(parts).try_into().unwrap()
+    one_shot::<Sha1>(parts)
+        .try_into()
+        .unwrap()
 }
 
 /// The TLS 1.0 and 1.1 PRF as a [`Prf`], whatever suite hash is in use.
@@ -344,20 +418,32 @@ mod tests {
 
     fn hex(bytes: &[u8]) -> alloc::string::String {
         use alloc::format;
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+        bytes
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     #[test]
     fn digests() {
-        assert_eq!(hex(&one_shot::<Md5>(&[b"abc"])), "900150983cd24fb0d6963f7d28e17f72");
-        assert_eq!(hex(&one_shot::<Sha1>(&[b"abc"])), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(
+            hex(&one_shot::<Md5>(&[b"abc"])),
+            "900150983cd24fb0d6963f7d28e17f72"
+        );
+        assert_eq!(
+            hex(&one_shot::<Sha1>(&[b"abc"])),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
         // Across several blocks and split updates.
         let long = [b'a'; 1000];
         let mut h = Incremental::<Sha1>::new();
         h.update(&long[..13]);
         h.update(&long[13..]);
         assert_eq!(h.finish(), one_shot::<Sha1>(&[&long]));
-        assert_eq!(hex(&one_shot::<Md5>(&[&[b'a'; 1000][..]])), "cabe45dcc9ae5b66ba86600cca6b8ba8");
+        assert_eq!(
+            hex(&one_shot::<Md5>(&[&[b'a'; 1000][..]])),
+            "cabe45dcc9ae5b66ba86600cca6b8ba8"
+        );
     }
 
     #[test]

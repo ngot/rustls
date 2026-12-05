@@ -63,6 +63,15 @@ pub trait Tls12AeadAlgorithm: Send + Sync + 'static {
     /// is split up prior to calling `encrypter()`, `decrypter()` and/or `extract_keys()`.
     fn key_block_shape(&self) -> KeyBlockShape;
 
+    /// The key block of a legacy version: TLS1.0 takes the CBC IVs from it (RFC 2246 section 6.3),
+    /// every later version leaves them out.
+    ///
+    /// A `MessageEncrypter` or `MessageDecrypter` built from a non-empty `iv` chains its CBC IVs
+    /// as TLS1.0 requires.
+    fn key_block_shape_for(&self, _version: ProtocolVersion) -> KeyBlockShape {
+        self.key_block_shape()
+    }
+
     /// Convert the key material from `key`/`iv`, into a `ConnectionTrafficSecrets` item.
     ///
     /// The length of `key` is set by [`KeyBlockShape::enc_key_len`].

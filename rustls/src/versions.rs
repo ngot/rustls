@@ -20,6 +20,18 @@ impl fmt::Debug for SupportedProtocolVersion {
     }
 }
 
+/// TLS1.0 (RFC 2246): never in the default versions, an application opts in.
+#[cfg(feature = "tls12")]
+pub static TLS10: SupportedProtocolVersion = SupportedProtocolVersion {
+    version: ProtocolVersion::TLSv1_0,
+};
+
+/// TLS1.1 (RFC 4346): never in the default versions, an application opts in.
+#[cfg(feature = "tls12")]
+pub static TLS11: SupportedProtocolVersion = SupportedProtocolVersion {
+    version: ProtocolVersion::TLSv1_1,
+};
+
 /// TLS1.2
 #[cfg(feature = "tls12")]
 pub static TLS12: SupportedProtocolVersion = SupportedProtocolVersion {
@@ -38,6 +50,11 @@ pub static ALL_VERSIONS: &[&SupportedProtocolVersion] = &[
     &TLS12,
 ];
 
+/// [`ALL_VERSIONS`] and the legacy TLS1.0 and TLS1.1.
+#[cfg(feature = "tls12")]
+pub static ALL_VERSIONS_WITH_LEGACY: &[&SupportedProtocolVersion] =
+    &[&TLS13, &TLS12, &TLS11, &TLS10];
+
 /// The version configuration that an application should use by default.
 ///
 /// This will be [`ALL_VERSIONS`] for now, but gives space in the future
@@ -49,6 +66,10 @@ pub static DEFAULT_VERSIONS: &[&SupportedProtocolVersion] = ALL_VERSIONS;
 pub(crate) struct EnabledVersions {
     #[cfg(feature = "tls12")]
     tls12: Option<&'static SupportedProtocolVersion>,
+    #[cfg(feature = "tls12")]
+    tls11: Option<&'static SupportedProtocolVersion>,
+    #[cfg(feature = "tls12")]
+    tls10: Option<&'static SupportedProtocolVersion>,
     tls13: Option<&'static SupportedProtocolVersion>,
 }
 
@@ -57,6 +78,14 @@ impl fmt::Debug for EnabledVersions {
         let mut list = &mut f.debug_list();
         #[cfg(feature = "tls12")]
         if let Some(v) = self.tls12 {
+            list = list.entry(v);
+        }
+        #[cfg(feature = "tls12")]
+        if let Some(v) = self.tls11 {
+            list = list.entry(v);
+        }
+        #[cfg(feature = "tls12")]
+        if let Some(v) = self.tls10 {
             list = list.entry(v);
         }
         if let Some(v) = self.tls13 {
@@ -71,6 +100,10 @@ impl EnabledVersions {
         let mut ev = Self {
             #[cfg(feature = "tls12")]
             tls12: None,
+            #[cfg(feature = "tls12")]
+            tls11: None,
+            #[cfg(feature = "tls12")]
+            tls10: None,
             tls13: None,
         };
 
@@ -78,6 +111,10 @@ impl EnabledVersions {
             match v.version {
                 #[cfg(feature = "tls12")]
                 ProtocolVersion::TLSv1_2 => ev.tls12 = Some(v),
+                #[cfg(feature = "tls12")]
+                ProtocolVersion::TLSv1_1 => ev.tls11 = Some(v),
+                #[cfg(feature = "tls12")]
+                ProtocolVersion::TLSv1_0 => ev.tls10 = Some(v),
                 ProtocolVersion::TLSv1_3 => ev.tls13 = Some(v),
                 _ => {}
             }
@@ -90,6 +127,10 @@ impl EnabledVersions {
         match version {
             #[cfg(feature = "tls12")]
             ProtocolVersion::TLSv1_2 => self.tls12.is_some(),
+            #[cfg(feature = "tls12")]
+            ProtocolVersion::TLSv1_1 => self.tls11.is_some(),
+            #[cfg(feature = "tls12")]
+            ProtocolVersion::TLSv1_0 => self.tls10.is_some(),
             ProtocolVersion::TLSv1_3 => self.tls13.is_some(),
             _ => false,
         }

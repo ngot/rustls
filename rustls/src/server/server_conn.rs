@@ -1265,6 +1265,8 @@ pub struct ServerConnectionData {
     pub(super) received_resumption_data: Option<Vec<u8>>,
     pub(super) resumption_data: Vec<u8>,
     pub(super) early_data: EarlyDataState,
+    /// The version the `ClientHello` stated, which a static RSA premaster secret repeats.
+    pub(super) client_hello_version: Option<ProtocolVersion>,
 }
 
 impl ServerConnectionData {

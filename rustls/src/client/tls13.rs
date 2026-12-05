@@ -941,6 +941,7 @@ impl State<ClientConnectionData> for ExpectCertificateRequest {
             &compat_sigschemes,
             Some(certreq.context.0.clone()),
             compat_compressor,
+            false,
         );
 
         Ok(if self.offered_cert_compression {

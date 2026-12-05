@@ -675,6 +675,8 @@ pub mod version {
     #[cfg(feature = "tls12")]
     pub use crate::versions::TLS12;
     pub use crate::versions::TLS13;
+    #[cfg(feature = "tls12")]
+    pub use crate::versions::{TLS10, TLS11};
 }
 
 /// Re-exports the contents of the [rustls-pki-types](https://docs.rs/rustls-pki-types) crate for easy access

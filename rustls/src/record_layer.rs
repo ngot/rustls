@@ -2,6 +2,7 @@ use alloc::boxed::Box;
 use core::cmp::min;
 
 use crate::crypto::cipher::{InboundOpaqueMessage, MessageDecrypter, MessageEncrypter};
+use crate::enums::ProtocolVersion;
 use crate::error::Error;
 use crate::log::trace;
 use crate::msgs::message::{InboundPlainMessage, OutboundOpaqueMessage, OutboundPlainMessage};
@@ -33,6 +34,9 @@ pub(crate) struct RecordLayer {
     // should be swallowed by the caller.  This struct tracks the amount
     // of message size this is allowed for.
     trial_decryption_len: Option<usize>,
+
+    // TLS1.0 and TLS1.1 put their own version in every record header, and the MAC covers it.
+    pub(crate) wire_version: Option<ProtocolVersion>,
 }
 
 impl RecordLayer {
@@ -48,6 +52,7 @@ impl RecordLayer {
             encrypt_state: DirectionState::Invalid,
             decrypt_state: DirectionState::Invalid,
             trial_decryption_len: None,
+            wire_version: None,
         }
     }
 
@@ -112,6 +117,12 @@ impl RecordLayer {
         assert!(self.next_pre_encrypt_action() != PreEncryptAction::Refuse);
         let seq = self.write_seq;
         self.write_seq += 1;
+        let plain = OutboundPlainMessage {
+            version: self
+                .wire_version
+                .unwrap_or(plain.version),
+            ..plain
+        };
         self.message_encrypter
             .encrypt(plain, seq)
             .unwrap()

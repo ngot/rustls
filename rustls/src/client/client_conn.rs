@@ -1124,6 +1124,8 @@ impl std::error::Error for EarlyDataError {}
 pub struct ClientConnectionData {
     pub(super) early_data: EarlyData,
     pub(super) ech_status: EchStatus,
+    /// The version the `ClientHello` stated, which a static RSA premaster secret repeats.
+    pub(super) hello_version: ProtocolVersion,
 }
 
 impl ClientConnectionData {
@@ -1131,6 +1133,7 @@ impl ClientConnectionData {
         Self {
             early_data: EarlyData::new(),
             ech_status: EchStatus::NotOffered,
+            hello_version: ProtocolVersion::TLSv1_2,
         }
     }
 }

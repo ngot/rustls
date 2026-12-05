@@ -215,6 +215,12 @@ impl CommonState {
         self.ffdhe_prime_bits
     }
 
+    /// The negotiated version of a TLS1.2 or older handshake, with TLS1.2 before one is negotiated.
+    pub(crate) fn tls12_version(&self) -> ProtocolVersion {
+        self.negotiated_version
+            .unwrap_or(ProtocolVersion::TLSv1_2)
+    }
+
     /// Retrieves the protocol version agreed with the peer.
     ///
     /// This returns `None` until the version is agreed.
@@ -580,6 +586,10 @@ impl CommonState {
                 }
                 return;
             }
+        }
+        let mut m = m;
+        if let Some(version) = self.record_layer.wire_version {
+            m.version = version;
         }
         if !must_encrypt {
             let msg = &m.into();

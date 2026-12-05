@@ -10,7 +10,7 @@ use crate::conn::ConnectionRandoms;
 use crate::crypto;
 use crate::crypto::cipher::{AeadKey, MessageDecrypter, MessageEncrypter, Tls12AeadAlgorithm};
 use crate::crypto::hash;
-use crate::enums::{AlertDescription, CipherSuite, SignatureScheme};
+use crate::enums::{AlertDescription, CipherSuite, ProtocolVersion, SignatureScheme};
 use crate::error::{Error, InvalidMessage};
 use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::handshake::{KeyExchangeAlgorithm, KxDecode};
@@ -60,6 +60,23 @@ impl Tls12CipherSuite {
             CipherSuite::TLS_PSK_WITH_AES_128_GCM_SHA256
                 | CipherSuite::TLS_PSK_WITH_AES_256_GCM_SHA384
                 | CipherSuite::TLS_PSK_WITH_CHACHA20_POLY1305_SHA256
+        )
+    }
+
+    /// Whether TLS1.0 and TLS1.1 may use this suite: the CBC suites with a SHA-1 MAC.
+    ///
+    /// The `_SHA256`, `_SHA384` and AEAD suites need TLS1.2 (RFC 5246 section 1.2).
+    pub fn usable_before_tls12(&self) -> bool {
+        matches!(
+            self.common.suite,
+            CipherSuite::TLS_RSA_WITH_AES_128_CBC_SHA
+                | CipherSuite::TLS_RSA_WITH_AES_256_CBC_SHA
+                | CipherSuite::TLS_DHE_RSA_WITH_AES_128_CBC_SHA
+                | CipherSuite::TLS_DHE_RSA_WITH_AES_256_CBC_SHA
+                | CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA
+                | CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA
+                | CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA
+                | CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA
         )
     }
 
@@ -123,6 +140,7 @@ impl fmt::Debug for Tls12CipherSuite {
 pub(crate) struct ConnectionSecrets {
     pub(crate) randoms: ConnectionRandoms,
     suite: &'static Tls12CipherSuite,
+    version: ProtocolVersion,
     pub(crate) master_secret: [u8; 48],
 }
 
@@ -133,10 +151,12 @@ impl ConnectionSecrets {
         ems_seed: Option<hash::Output>,
         randoms: ConnectionRandoms,
         suite: &'static Tls12CipherSuite,
+        version: ProtocolVersion,
     ) -> Result<Self, Error> {
         let mut ret = Self {
             randoms,
             suite,
+            version,
             master_secret: [0u8; 48],
         };
 
@@ -152,15 +172,13 @@ impl ConnectionSecrets {
         // slice parameters are non-empty.
         // `label` is guaranteed non-empty because it's assigned from a `&str` above.
         // `seed.as_ref()` is guaranteed non-empty by documentation on the AsRef impl.
-        ret.suite
-            .prf_provider
-            .for_key_exchange(
-                &mut ret.master_secret,
-                kx,
-                peer_pub_key,
-                label.as_bytes(),
-                seed.as_ref(),
-            )?;
+        ret.prf().for_key_exchange(
+            &mut ret.master_secret,
+            kx,
+            peer_pub_key,
+            label.as_bytes(),
+            seed.as_ref(),
+        )?;
 
         Ok(ret)
     }
@@ -172,6 +190,7 @@ impl ConnectionSecrets {
         ems_seed: Option<hash::Output>,
         randoms: ConnectionRandoms,
         suite: &'static Tls12CipherSuite,
+        version: ProtocolVersion,
     ) -> Self {
         let mut premaster = Zeroizing::new(Vec::with_capacity(4 + psk.len() * 2));
         premaster.extend_from_slice(&(psk.len() as u16).to_be_bytes());
@@ -179,7 +198,7 @@ impl ConnectionSecrets {
         premaster.extend_from_slice(&(psk.len() as u16).to_be_bytes());
         premaster.extend_from_slice(psk);
 
-        Self::from_premaster(&premaster, ems_seed, randoms, suite)
+        Self::from_premaster(&premaster, ems_seed, randoms, suite, version)
     }
 
     /// The secrets of a premaster secret that is not a Diffie-Hellman result (PSK, static RSA).
@@ -188,10 +207,12 @@ impl ConnectionSecrets {
         ems_seed: Option<hash::Output>,
         randoms: ConnectionRandoms,
         suite: &'static Tls12CipherSuite,
+        version: ProtocolVersion,
     ) -> Self {
         let mut ret = Self {
             randoms,
             suite,
+            version,
             master_secret: [0u8; 48],
         };
         let (label, seed) = match ems_seed {
@@ -201,7 +222,7 @@ impl ConnectionSecrets {
                 Seed::Randoms(join_randoms(&ret.randoms.client, &ret.randoms.server)),
             ),
         };
-        ret.suite.prf_provider.for_secret(
+        ret.prf().for_secret(
             &mut ret.master_secret,
             premaster,
             label.as_bytes(),
@@ -213,11 +234,13 @@ impl ConnectionSecrets {
     pub(crate) fn new_resume(
         randoms: ConnectionRandoms,
         suite: &'static Tls12CipherSuite,
+        version: ProtocolVersion,
         master_secret: &[u8],
     ) -> Self {
         let mut ret = Self {
             randoms,
             suite,
+            version,
             master_secret: [0u8; 48],
         };
         ret.master_secret
@@ -230,7 +253,10 @@ impl ConnectionSecrets {
     pub(crate) fn make_cipher_pair(&self, side: Side) -> MessageCipherPair {
         // Make a key block, and chop it up.
         let key_block = self.make_key_block();
-        let shape = self.suite.aead_alg.key_block_shape();
+        let shape = self
+            .suite
+            .aead_alg
+            .key_block_shape_for(self.version);
 
         let (client_mac, key_block) = key_block.split_at(shape.mac_key_len);
         let (server_mac, key_block) = key_block.split_at(shape.mac_key_len);
@@ -269,7 +295,10 @@ impl ConnectionSecrets {
     }
 
     fn make_key_block(&self) -> Vec<u8> {
-        let shape = self.suite.aead_alg.key_block_shape();
+        let shape = self
+            .suite
+            .aead_alg
+            .key_block_shape_for(self.version);
 
         let len = (shape.mac_key_len + shape.enc_key_len + shape.fixed_iv_len) * 2
             + shape.explicit_nonce_len;
@@ -279,14 +308,19 @@ impl ConnectionSecrets {
         // NOTE: opposite order to above for no good reason.
         // Don't design security protocols on drugs, kids.
         let randoms = join_randoms(&self.randoms.server, &self.randoms.client);
-        self.suite.prf_provider.for_secret(
-            &mut out,
-            &self.master_secret,
-            b"key expansion",
-            &randoms,
-        );
+        self.prf()
+            .for_secret(&mut out, &self.master_secret, b"key expansion", &randoms);
 
         out
+    }
+
+    /// The PRF of the negotiated version: the suite's for TLS1.2, the MD5 and SHA-1 one before.
+    fn prf(&self) -> &'static dyn crypto::tls12::Prf {
+        if self.version.is_legacy() {
+            &crate::legacy::PRF10
+        } else {
+            self.suite.prf_provider
+        }
     }
 
     pub(crate) fn suite(&self) -> &'static Tls12CipherSuite {
@@ -300,7 +334,7 @@ impl ConnectionSecrets {
     fn make_verify_data(&self, handshake_hash: &hash::Output, label: &[u8]) -> Vec<u8> {
         let mut out = vec![0u8; 12];
 
-        self.suite.prf_provider.for_secret(
+        self.prf().for_secret(
             &mut out,
             &self.master_secret,
             label,
@@ -333,15 +367,17 @@ impl ConnectionSecrets {
             randoms.extend_from_slice(context);
         }
 
-        self.suite
-            .prf_provider
+        self.prf()
             .for_secret(output, &self.master_secret, label, &randoms);
     }
 
     pub(crate) fn extract_secrets(&self, side: Side) -> Result<PartiallyExtractedSecrets, Error> {
         // Make a key block, and chop it up
         let key_block = self.make_key_block();
-        let shape = self.suite.aead_alg.key_block_shape();
+        let shape = self
+            .suite
+            .aead_alg
+            .key_block_shape_for(self.version);
 
         let (client_mac, key_block) = key_block.split_at(shape.mac_key_len);
         let (server_mac, key_block) = key_block.split_at(shape.mac_key_len);
