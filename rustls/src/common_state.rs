@@ -682,6 +682,9 @@ impl CommonState {
         if let Some(version) = self.record_layer.wire_version {
             m.version = version;
         }
+        // A renegotiation runs under the keys of the connection until its own change_cipher_spec.
+        let must_encrypt =
+            must_encrypt || (self.renegotiating && self.record_layer.is_encrypting());
         if !must_encrypt {
             let msg = &m.into();
             let iter = self

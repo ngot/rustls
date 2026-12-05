@@ -785,9 +785,7 @@ fn emit_ccs(common: &mut CommonState) {
         payload: MessagePayload::ChangeCipherSpec(ChangeCipherSpecPayload {}),
     };
 
-    // A renegotiation sends its CCS under the keys still in use.
-    let encrypted = common.record_layer.is_encrypting();
-    common.send_msg(ccs, encrypted);
+    common.send_msg(ccs, false);
 }
 
 fn emit_finished(
