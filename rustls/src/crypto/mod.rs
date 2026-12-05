@@ -410,6 +410,23 @@ pub trait SupportedKxGroup: Send + Sync + Debug {
         FfdheGroup::from_named_group(self.name())
     }
 
+    /// Start a TLS1.2 finite-field key exchange in the group the server chose.
+    ///
+    /// In TLS1.2 a server sends the prime and generator of its Diffie-Hellman group with every
+    /// handshake, and they need not be one of the RFC 7919 groups.
+    /// A client first looks for a group whose [`Self::ffdhe_group`] equals what the server sent;
+    /// when there is none, it asks each group in turn through this method.
+    ///
+    /// Return `None` (the default) to leave an unknown group to other groups, and `Some(Err(_))`
+    /// to refuse it, for example because the prime is too small; the handshake then fails with
+    /// that error.
+    fn start_for_server_params(
+        &self,
+        _params: FfdheGroup<'_>,
+    ) -> Option<Result<Box<dyn ActiveKeyExchange>, Error>> {
+        None
+    }
+
     /// Named group the SupportedKxGroup operates in.
     ///
     /// If the `NamedGroup` enum does not have a name for the algorithm you are implementing,
