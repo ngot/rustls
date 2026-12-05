@@ -475,8 +475,14 @@ impl ClientConfig {
                 .provider
                 .cipher_suites
                 .iter()
-                .any(|cs| cs.version().version == v)
-            && protocol.supports_version(v)
+                .any(|cs| {
+                    cs.version().version == v.family()
+                        && (!v.is_legacy()
+                            || cs
+                                .tls12()
+                                .is_some_and(|s| s.usable_before_tls12()))
+                })
+            && protocol.supports_version(v.family())
     }
 
     #[cfg(feature = "std")]

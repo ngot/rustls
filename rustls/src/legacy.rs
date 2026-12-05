@@ -7,9 +7,9 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use crate::crypto::ActiveKeyExchange;
 use crate::crypto::hash::{self, Hash, HashAlgorithm};
 use crate::crypto::tls12::Prf;
-use crate::crypto::{ActiveKeyExchange, hmac};
 use crate::error::Error;
 use crate::version::TLS12;
 

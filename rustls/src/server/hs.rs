@@ -887,7 +887,9 @@ pub(super) fn process_client_hello<'m>(
         // TLS1.0 and TLS1.1 clients have no such extension; they take SHA-1 with RSA or ECDSA
         // (RFC 5246 section 7.4.1.4.1).
         None if u16::from(client_hello.client_version) < u16::from(ProtocolVersion::TLSv1_2)
-            && client_hello.supported_versions.is_none() =>
+            && client_hello
+                .supported_versions
+                .is_none() =>
         {
             alloc::vec![
                 SignatureScheme::RSA_PKCS1_SHA1,

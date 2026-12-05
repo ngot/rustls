@@ -425,7 +425,7 @@ mod client_hello {
         }
 
         let sh = HandshakeMessagePayload(HandshakePayload::ServerHello(ServerHelloPayload {
-            legacy_version: ProtocolVersion::TLSv1_2,
+            legacy_version: cx.common.tls12_version(),
             random: Random::from(randoms.server),
             session_id,
             cipher_suite: suite.common.suite,

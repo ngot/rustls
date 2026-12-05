@@ -1008,6 +1008,7 @@ fn sample_certificate_request_payload() -> CertificateRequestPayload {
         certtypes: vec![ClientCertificateType::RSASign],
         sigschemes: vec![SignatureScheme::ECDSA_NISTP256_SHA256],
         canames: vec![DistinguishedName::from(vec![1, 2, 3])],
+        legacy: false,
     }
 }
 
