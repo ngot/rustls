@@ -338,6 +338,10 @@ pub struct ServerConfig {
     /// PSK fails with `handshake_failure`.
     pub psk_resolver: Option<Arc<dyn crate::psk::ResolvesServerPsk>>,
 
+    /// The identity hint a TLS 1.2 PSK server sends in its `ServerKeyExchange` (RFC 4279
+    /// section 2), to help the client choose an identity. Empty means no hint.
+    pub psk_identity_hint: Vec<u8>,
+
     /// Protocol names we support, most preferred first.
     /// If empty we don't do ALPN at all.
     pub alpn_protocols: Vec<Vec<u8>>,

@@ -1,3 +1,4 @@
+use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
 use alloc::string::ToString;
 use alloc::vec;
@@ -19,9 +20,9 @@ use crate::enums::{AlertDescription, ContentType, HandshakeType, ProtocolVersion
 use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
 use crate::log::{debug, trace};
-use crate::msgs::base::Payload;
+use crate::msgs::base::{MaybeEmpty, Payload, PayloadU16};
 use crate::msgs::ccs::ChangeCipherSpecPayload;
-use crate::msgs::codec::Codec;
+use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::handshake::{
     CertificateChain, ClientKeyExchangeParams, HandshakeMessagePayload, HandshakePayload,
     NewSessionTicketPayload, NewSessionTicketPayloadTls13, SessionId,
@@ -64,7 +65,7 @@ mod client_hello {
         pub(in crate::server) fn handle_client_hello(
             mut self,
             cx: &mut ServerContext<'_>,
-            server_key: ActiveCertifiedKey<'_>,
+            server_key: Option<ActiveCertifiedKey<'_>>,
             chm: &Message<'_>,
             client_hello: &ClientHelloPayload,
             selected_kxg: &'static dyn SupportedKxGroup,
@@ -107,6 +108,17 @@ mod client_hello {
             if tls13_enabled {
                 self.randoms.server[24..].copy_from_slice(&tls12::DOWNGRADE_SENTINEL);
             }
+
+            if self.suite.is_psk() {
+                return self.start_psk(cx, client_hello);
+            }
+
+            let Some(server_key) = server_key else {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::AccessDenied,
+                    Error::General("no server certificate chain resolved".to_owned()),
+                ));
+            };
 
             // -- Check for resumption --
             // We can do this either by (in order of preference):
@@ -241,6 +253,53 @@ mod client_hello {
             }
         }
 
+        /// A PSK suite (RFC 4279): no certificate, an optional identity hint, and the key comes
+        /// from the PSK the client names in its `ClientKeyExchange`.
+        fn start_psk(
+            mut self,
+            cx: &mut ServerContext<'_>,
+            client_hello: &ClientHelloPayload,
+        ) -> hs::NextStateOrError<'static> {
+            // PSK sessions are neither cached nor ticketed.
+            self.session_id = SessionId::empty();
+            cx.common.handshake_kind = Some(HandshakeKind::Full);
+
+            let mut flight = HandshakeFlightTls12::new(&mut self.transcript);
+            self.send_ticket = emit_server_hello(
+                &mut flight,
+                &self.config,
+                cx,
+                self.session_id,
+                self.suite,
+                self.using_ems,
+                &mut None,
+                client_hello,
+                None,
+                &self.randoms,
+                self.extra_exts,
+            )?;
+            if !self.config.psk_identity_hint.is_empty() {
+                let mut hint = Vec::new();
+                PayloadU16::<MaybeEmpty>::new(self.config.psk_identity_hint.clone())
+                    .encode(&mut hint);
+                flight.add(HandshakeMessagePayload(
+                    HandshakePayload::ServerKeyExchange(ServerKeyExchangePayload::Unknown(
+                        Payload::new(hint),
+                    )),
+                ));
+            }
+            emit_server_hello_done(&mut flight);
+            flight.finish(cx.common);
+
+            Ok(Box::new(ExpectPskClientKx {
+                config: self.config,
+                transcript: self.transcript,
+                randoms: self.randoms,
+                suite: self.suite,
+                using_ems: self.using_ems,
+            }))
+        }
+
         fn start_resumption(
             mut self,
             cx: &mut ServerContext<'_>,
@@ -335,6 +394,10 @@ mod client_hello {
         let mut ep = hs::ExtensionProcessing::new(extra_exts);
         ep.process_common(config, cx, ocsp_response, hello, resumedata)?;
         ep.process_tls12(config, hello, using_ems);
+        if suite.is_psk() {
+            ep.extensions.session_ticket_ack = None;
+            ep.send_ticket = false;
+        }
 
         let sh = HandshakeMessagePayload(HandshakePayload::ServerHello(ServerHelloPayload {
             legacy_version: ProtocolVersion::TLSv1_2,
@@ -518,6 +581,89 @@ impl State<ServerConnectionData> for ExpectCertificate {
 }
 
 // --- Process client's KeyExchange ---
+// --- Process the client's PSK identity ---
+struct ExpectPskClientKx {
+    config: Arc<ServerConfig>,
+    transcript: HandshakeHash,
+    randoms: ConnectionRandoms,
+    suite: &'static Tls12CipherSuite,
+    using_ems: bool,
+}
+
+impl State<ServerConnectionData> for ExpectPskClientKx {
+    fn handle<'m>(
+        mut self: Box<Self>,
+        cx: &mut ServerContext<'_>,
+        m: Message<'m>,
+    ) -> hs::NextStateOrError<'m>
+    where
+        Self: 'm,
+    {
+        let client_kx = require_handshake_msg!(
+            m,
+            HandshakeType::ClientKeyExchange,
+            HandshakePayload::ClientKeyExchange
+        )?;
+        self.transcript.add_message(&m);
+        let ems_seed = self
+            .using_ems
+            .then(|| self.transcript.current_hash());
+
+        let identity = {
+            let mut rd = Reader::init(client_kx.bytes());
+            let identity = PayloadU16::<MaybeEmpty>::read(&mut rd).and_then(|id| {
+                rd.expect_empty("PskIdentity")
+                    .map(|()| id)
+            });
+            identity.map_err(|err| {
+                cx.common
+                    .send_fatal_alert(AlertDescription::DecodeError, err)
+            })?
+        };
+
+        let resolver = self
+            .config
+            .psk_resolver
+            .as_ref()
+            .ok_or_else(|| Error::General("PSK suite without a PSK resolver".to_owned()))?;
+        let psk = resolver
+            .resolve(&identity.0)
+            .map_err(|err| {
+                cx.common
+                    .send_fatal_alert(AlertDescription::InternalError, err)
+            })?
+            .ok_or_else(|| {
+                cx.common.send_fatal_alert(
+                    AlertDescription::UnknownPSKIdentity,
+                    Error::General("unknown PSK identity".to_owned()),
+                )
+            })?;
+
+        let secrets = ConnectionSecrets::from_psk(&psk, ems_seed, self.randoms, self.suite);
+        self.config.key_log.log(
+            "CLIENT_RANDOM",
+            &secrets.randoms.client,
+            &secrets.master_secret,
+        );
+        cx.common
+            .start_encryption_tls12(&secrets, Side::Server);
+
+        Ok(Box::new(ExpectCcs {
+            config: self.config,
+            secrets,
+            transcript: self.transcript,
+            session_id: SessionId::empty(),
+            using_ems: self.using_ems,
+            resuming: false,
+            send_ticket: false,
+        }))
+    }
+
+    fn into_owned(self: Box<Self>) -> hs::NextState<'static> {
+        self
+    }
+}
+
 struct ExpectClientKx<'a> {
     config: Arc<ServerConfig>,
     transcript: HandshakeHash,
