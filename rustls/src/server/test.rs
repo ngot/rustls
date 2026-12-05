@@ -438,7 +438,8 @@ mod tests {
             .common
             .hash_provider
             .hash(&hmp.encoding_for_binder_signing());
-        let binder = key_schedule.resumption_psk_binder_key_and_sign_verify_data(&handshake_hash);
+        let binder =
+            key_schedule.resumption_psk_binder_key_and_sign_verify_data(&handshake_hash, false);
         let HandshakePayload::ClientHello(ch) = &mut hmp.0 else {
             unreachable!();
         };

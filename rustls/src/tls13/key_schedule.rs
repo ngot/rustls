@@ -76,13 +76,20 @@ impl KeyScheduleEarly {
         }
     }
 
+    /// The binder of a PSK: `external` selects the label of a PSK that was
+    /// provisioned out of band ("ext binder"), not one a ticket resumes.
     pub(crate) fn resumption_psk_binder_key_and_sign_verify_data(
         &self,
         hs_hash: &hash::Output,
+        external: bool,
     ) -> hmac::Tag {
         let resumption_psk_binder_key = self
             .ks
-            .derive_for_empty_hash(SecretKind::ResumptionPskBinderKey);
+            .derive_for_empty_hash(if external {
+                SecretKind::ExternalPskBinderKey
+            } else {
+                SecretKind::ResumptionPskBinderKey
+            });
         self.ks
             .sign_verify_data(&resumption_psk_binder_key, hs_hash)
     }
@@ -990,6 +997,7 @@ where
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SecretKind {
     ResumptionPskBinderKey,
+    ExternalPskBinderKey,
     ClientEarlyTrafficSecret,
     ClientHandshakeTrafficSecret,
     ServerHandshakeTrafficSecret,
@@ -1007,6 +1015,7 @@ impl SecretKind {
         use self::SecretKind::*;
         match self {
             ResumptionPskBinderKey => b"res binder",
+            ExternalPskBinderKey => b"ext binder",
             ClientEarlyTrafficSecret => b"c e traffic",
             ClientHandshakeTrafficSecret => b"c hs traffic",
             ServerHandshakeTrafficSecret => b"s hs traffic",

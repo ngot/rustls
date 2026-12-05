@@ -332,6 +332,12 @@ pub struct ServerConfig {
     /// For async applications, see also [Acceptor].
     pub cert_resolver: Arc<dyn ResolvesServerCert>,
 
+    /// How to find the secret of an externally provisioned PSK identity a TLS 1.3 client offers
+    /// (RFC 8446 section 4.2.11). A client whose identity resolves is served without a
+    /// certificate. When `cert_resolver` has no certificate either, a client that offers no known
+    /// PSK fails with `handshake_failure`.
+    pub psk_resolver: Option<Arc<dyn crate::psk::ResolvesServerPsk>>,
+
     /// Protocol names we support, most preferred first.
     /// If empty we don't do ALPN at all.
     pub alpn_protocols: Vec<Vec<u8>>,

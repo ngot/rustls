@@ -42,6 +42,10 @@ impl<T> Retrieved<T> {
 
 impl Retrieved<&Tls13ClientSessionValue> {
     pub(crate) fn obfuscated_ticket_age(&self) -> u32 {
+        // RFC 8446 section 4.2.11: an externally provisioned PSK sends an age of zero.
+        if self.value.external {
+            return 0;
+        }
         let age_secs = self
             .retrieved_at
             .as_secs()
@@ -75,6 +79,8 @@ impl<T> core::ops::Deref for Retrieved<T> {
 
 pub struct Tls13ClientSessionValue {
     suite: &'static Tls13CipherSuite,
+    /// An externally provisioned PSK, not a ticket: its binder uses the label `ext binder`.
+    external: bool,
     age_add: u32,
     max_early_data_size: u32,
     pub(crate) common: ClientSessionCommon,
@@ -82,6 +88,35 @@ pub struct Tls13ClientSessionValue {
 }
 
 impl Tls13ClientSessionValue {
+    /// A session standing for an external PSK: the identity is the "ticket" and the secret the PSK.
+    pub(crate) fn external(
+        suite: &'static Tls13CipherSuite,
+        identity: Vec<u8>,
+        secret: &[u8],
+        server_cert_verifier: &Arc<dyn ServerCertVerifier>,
+        client_creds: &Arc<dyn ResolvesClientCert>,
+        time_now: UnixTime,
+    ) -> Self {
+        let mut value = Self::new(
+            suite,
+            Arc::new(PayloadU16::new(identity)),
+            secret,
+            CertificateChain::default(),
+            server_cert_verifier,
+            client_creds,
+            time_now,
+            MAX_TICKET_LIFETIME,
+            0,
+            0,
+        );
+        value.external = true;
+        value
+    }
+
+    pub(crate) fn is_external(&self) -> bool {
+        self.external
+    }
+
     pub(crate) fn new(
         suite: &'static Tls13CipherSuite,
         ticket: Arc<PayloadU16>,
@@ -96,6 +131,7 @@ impl Tls13ClientSessionValue {
     ) -> Self {
         Self {
             suite,
+            external: false,
             age_add,
             max_early_data_size,
             common: ClientSessionCommon::new(
@@ -152,6 +188,7 @@ impl fmt::Debug for Tls13ClientSessionValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
             suite,
+            external,
             age_add,
             max_early_data_size,
             common,
@@ -160,6 +197,7 @@ impl fmt::Debug for Tls13ClientSessionValue {
 
         f.debug_struct("Tls13ClientSessionValue")
             .field("suite", suite)
+            .field("external", external)
             .field("age_add", age_add)
             .field("max_early_data_size", max_early_data_size)
             .field("common", common)

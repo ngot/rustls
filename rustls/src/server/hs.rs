@@ -449,19 +449,27 @@ impl ExpectClientHello {
                 .cert_resolver
                 .resolve(client_hello);
 
-            certkey.ok_or_else(|| {
-                cx.common.send_fatal_alert(
+            // A TLS 1.3 server with a PSK resolver can serve a client without a certificate.
+            if certkey.is_none()
+                && !(self.config.psk_resolver.is_some() && version == ProtocolVersion::TLSv1_3)
+            {
+                return Err(cx.common.send_fatal_alert(
                     AlertDescription::AccessDenied,
                     Error::General("no server certificate chain resolved".to_owned()),
-                )
-            })?
+                ));
+            }
+            certkey
         };
-        let certkey = ActiveCertifiedKey::from_certified_key(&certkey);
+        let certkey = certkey
+            .as_ref()
+            .map(|key| ActiveCertifiedKey::from_certified_key(key));
 
         let (suite, skxg) = self
             .choose_suite_and_kx_group(
                 version,
-                certkey.get_key().algorithm(),
+                certkey
+                    .as_ref()
+                    .map(|key| key.get_key().algorithm()),
                 cx.common.protocol,
                 client_hello
                     .named_groups
@@ -539,7 +547,9 @@ impl ExpectClientHello {
             }
             .handle_client_hello(
                 cx,
-                certkey,
+                certkey.ok_or_else(|| {
+                    Error::General("no server certificate chain resolved".to_owned())
+                })?,
                 m,
                 client_hello,
                 skxg,
@@ -552,7 +562,7 @@ impl ExpectClientHello {
     fn choose_suite_and_kx_group(
         &self,
         selected_version: ProtocolVersion,
-        sig_key_algorithm: SignatureAlgorithm,
+        sig_key_algorithm: Option<SignatureAlgorithm>,
         protocol: Protocol,
         client_groups: &[NamedGroup],
         client_suites: &[CipherSuite],
@@ -613,7 +623,7 @@ impl ExpectClientHello {
             .iter()
             .filter(|suite| {
                 // Reduce our supported ciphersuites by the certified key's algorithm.
-                suite.usable_for_signature_algorithm(sig_key_algorithm)
+                sig_key_algorithm.is_none_or(|algorithm| suite.usable_for_signature_algorithm(algorithm))
                 // And version
                 && suite.version().version == selected_version
                 // And protocol
@@ -748,9 +758,12 @@ pub(super) fn process_client_hello<'m>(
     //
     // [RFC6066]: https://datatracker.ietf.org/doc/html/rfc6066#section-3
     let sni = match &client_hello.server_name {
-        Some(ServerNamePayload::SingleDnsName(dns_name)) => {
-            Some(dns_name.to_lowercase_owned().as_ref().into())
-        }
+        Some(ServerNamePayload::SingleDnsName(dns_name)) => Some(
+            dns_name
+                .to_lowercase_owned()
+                .as_ref()
+                .into(),
+        ),
         Some(ServerNamePayload::SingleRawName(name)) => Some(name.clone()),
         Some(ServerNamePayload::IpAddress) => None,
         Some(ServerNamePayload::Invalid) => {

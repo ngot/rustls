@@ -19,6 +19,7 @@ use crate::client::ech::EchState;
 use crate::client::{ClientConfig, EchMode, EchStatus, tls13};
 use crate::common_state::{CommonState, HandshakeKind, KxState, State};
 use crate::conn::ConnectionRandoms;
+use crate::crypto::hash::HashAlgorithm;
 use crate::crypto::{ActiveKeyExchange, KeyExchangeAlgorithm};
 use crate::enums::{
     AlertDescription, CertificateType, CipherSuite, ContentType, HandshakeType, ProtocolVersion,
@@ -78,13 +79,61 @@ pub(super) struct ClientHelloInput {
 }
 
 impl ClientHelloInput {
+    /// The session standing for the external PSK the config's provider offers for this server.
+    fn external_psk(
+        server_name: &ServerName<'static>,
+        config: &ClientConfig,
+        cx: &mut ClientContext<'_>,
+    ) -> Result<Option<persist::Retrieved<ClientSessionValue>>, Error> {
+        let Some(provider) = &config.psk_provider else {
+            return Ok(None);
+        };
+        if !config.supports_version(ProtocolVersion::TLSv1_3, cx.common.protocol) {
+            return Ok(None);
+        }
+        let Some(psk) = provider.psk(server_name)? else {
+            return Ok(None);
+        };
+        // An external PSK is tied to SHA-256 (RFC 8446 section 4.2.11).
+        let Some(suite) = config
+            .provider
+            .cipher_suites
+            .iter()
+            .find_map(|suite| match suite {
+                SupportedCipherSuite::Tls13(suite)
+                    if suite.common.hash_provider.algorithm() == HashAlgorithm::SHA256 =>
+                {
+                    Some(*suite)
+                }
+                _ => None,
+            })
+        else {
+            return Ok(None);
+        };
+        let now = config.current_time()?;
+        let value = persist::Tls13ClientSessionValue::external(
+            suite,
+            psk.identity,
+            &psk.secret,
+            &config.verifier,
+            &config.client_auth_cert_resolver,
+            now,
+        );
+        debug!("Offering an external PSK");
+        Ok(Some(persist::Retrieved::new(
+            ClientSessionValue::Tls13(value),
+            now,
+        )))
+    }
+
     pub(super) fn new(
         server_name: ServerName<'static>,
         extra_exts: &ClientExtensionsInput<'_>,
         cx: &mut ClientContext<'_>,
         config: Arc<ClientConfig>,
     ) -> Result<Self, Error> {
-        let mut resuming = ClientSessionValue::retrieve(&server_name, &config, cx);
+        let mut resuming = Self::external_psk(&server_name, &config, cx)?
+            .or_else(|| ClientSessionValue::retrieve(&server_name, &config, cx));
         let session_id = match &mut resuming {
             Some(_resuming) => {
                 debug!("Resuming session");

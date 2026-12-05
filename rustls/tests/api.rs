@@ -9544,3 +9544,116 @@ fn hold_final_flight_is_off_for_tls12() {
     do_handshake(&mut client, &mut server);
     assert!(!client.is_handshaking());
 }
+
+#[derive(Debug)]
+struct TestPsks(Vec<(Vec<u8>, Vec<u8>)>);
+
+impl rustls::psk::ResolvesServerPsk for TestPsks {
+    fn resolve(&self, identity: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self
+            .0
+            .iter()
+            .find(|(id, _)| id == identity)
+            .map(|(_, secret)| secret.clone()))
+    }
+}
+
+#[derive(Debug)]
+struct OfferPsk(Vec<u8>, Vec<u8>);
+
+impl rustls::psk::ProvidesClientPsk for OfferPsk {
+    fn psk(&self, _: &ServerName<'_>) -> Result<Option<rustls::psk::ExternalPsk>, Error> {
+        Ok(Some(rustls::psk::ExternalPsk {
+            identity: self.0.clone(),
+            secret: self.1.clone(),
+        }))
+    }
+}
+
+/// A TLS 1.3 pair where the server has no certificate and knows `server_psks`, and the client
+/// offers (`identity`, `secret`).
+fn psk_pair(
+    server_psks: &[(&[u8], &[u8])],
+    identity: &[u8],
+    secret: &[u8],
+    with_certificate: bool,
+) -> (ClientConnection, ServerConnection) {
+    let kt = KeyType::Rsa2048;
+    // An external PSK is tied to SHA-256, so only a SHA-256 suite can use it.
+    let provider = CryptoProvider {
+        cipher_suites: vec![cipher_suite::TLS13_AES_128_GCM_SHA256],
+        ..provider::default_provider()
+    };
+    let mut client_config = make_client_config(kt, &provider);
+    client_config.psk_provider = Some(Arc::new(OfferPsk(identity.to_vec(), secret.to_vec())));
+    let mut server_config = make_server_config(kt, &provider);
+    if !with_certificate {
+        server_config.cert_resolver = Arc::new(rustls::server::ResolvesServerCertUsingSni::new());
+    }
+    server_config.psk_resolver = Some(Arc::new(TestPsks(
+        server_psks
+            .iter()
+            .map(|(id, secret)| (id.to_vec(), secret.to_vec()))
+            .collect(),
+    )));
+    make_pair_for_configs(client_config, server_config)
+}
+
+#[test]
+fn external_psk_handshake_without_certificates() {
+    let (mut client, mut server) = psk_pair(&[(b"UserA", &[7u8; 32])], b"UserA", &[7u8; 32], false);
+    do_handshake(&mut client, &mut server);
+
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Resumed));
+    assert_eq!(server.handshake_kind(), Some(HandshakeKind::Resumed));
+    assert!(
+        client
+            .peer_certificates()
+            .is_none_or(|c| c.is_empty())
+    );
+
+    client
+        .writer()
+        .write_all(b"hello")
+        .unwrap();
+    transfer(&mut client, &mut server);
+    server.process_new_packets().unwrap();
+    let mut buf = [0u8; 5];
+    server
+        .reader()
+        .read_exact(&mut buf)
+        .unwrap();
+    assert_eq!(&buf, b"hello");
+}
+
+#[test]
+fn external_psk_with_a_wrong_secret_is_a_bad_binder() {
+    let (mut client, mut server) = psk_pair(&[(b"UserA", &[7u8; 32])], b"UserA", &[8u8; 32], false);
+    let err = do_handshake_until_error(&mut client, &mut server).unwrap_err();
+    assert_eq!(
+        err,
+        ErrorFromPeer::Server(Error::PeerMisbehaved(PeerMisbehaved::IncorrectBinder))
+    );
+}
+
+#[test]
+fn external_psk_with_an_unknown_identity_and_no_certificate_is_a_handshake_failure() {
+    let (mut client, mut server) = psk_pair(&[(b"UserA", &[7u8; 32])], b"UserC", &[7u8; 32], false);
+    let err = do_handshake_until_error(&mut client, &mut server).unwrap_err();
+    assert!(matches!(err, ErrorFromPeer::Server(Error::General(_))));
+    // The server's alert reaches the client.
+    transfer(&mut server, &mut client);
+    assert_eq!(
+        client
+            .process_new_packets()
+            .unwrap_err(),
+        Error::AlertReceived(AlertDescription::HandshakeFailure)
+    );
+}
+
+#[test]
+fn external_psk_not_known_falls_back_to_the_certificate() {
+    let (mut client, mut server) = psk_pair(&[], b"UserC", &[7u8; 32], true);
+    do_handshake(&mut client, &mut server);
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+}

@@ -249,6 +249,14 @@ pub struct ClientConfig {
     /// [`write_tls`]: crate::ConnectionCommon::write_tls
     pub hold_final_flight: bool,
 
+    /// An externally provisioned PSK to offer in TLS 1.3 (RFC 8446 section 4.2.11), taking the
+    /// place of a resumable session. A server that accepts it skips the certificate exchange;
+    /// one that does not select it continues as an ordinary handshake.
+    ///
+    /// The PSK is bound to SHA-256, so it is only offered when the provider has a TLS 1.3
+    /// cipher suite with that hash.
+    pub psk_provider: Option<Arc<dyn crate::psk::ProvidesClientPsk>>,
+
     /// If set to `true`, requires the server to support the extended
     /// master secret extraction method defined in [RFC 7627].
     ///

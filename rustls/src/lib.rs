@@ -459,6 +459,7 @@ mod enums;
 mod key_log;
 #[cfg(feature = "std")]
 mod key_log_file;
+pub mod psk;
 mod suites;
 mod versions;
 mod webpki;
