@@ -190,20 +190,50 @@ impl ExtensionProcessing {
     pub(super) fn process_tls12(
         &mut self,
         config: &ServerConfig,
+        common: &mut crate::common_state::CommonState,
         hello: &ClientHelloPayload,
         using_ems: bool,
-    ) {
-        // Renegotiation.
-        // (We don't do reneg at all, but would support the secure version if we did.)
-
+    ) -> Result<(), Error> {
+        // Secure renegotiation, RFC 5746.
         use crate::msgs::base::PayloadU8;
-        let secure_reneg_offered = hello.renegotiation_info.is_some()
-            || hello
-                .cipher_suites
-                .contains(&CipherSuite::TLS_EMPTY_RENEGOTIATION_INFO_SCSV);
-
-        if secure_reneg_offered {
-            self.extensions.renegotiation_info = Some(PayloadU8::new(Vec::new()));
+        let scsv = hello
+            .cipher_suites
+            .contains(&CipherSuite::TLS_EMPTY_RENEGOTIATION_INFO_SCSV);
+        if common.renegotiating {
+            // The hello carries our peer's last Finished, and ours answers with both.
+            let previous = common
+                .peer_finished
+                .clone()
+                .unwrap_or_default();
+            let matches = !scsv
+                && hello
+                    .renegotiation_info
+                    .as_ref()
+                    .is_some_and(|info| info.0 == previous);
+            if !matches {
+                return Err(common.send_fatal_alert(
+                    AlertDescription::HandshakeFailure,
+                    Error::General("renegotiation_info does not match".into()),
+                ));
+            }
+            let mut info = previous;
+            info.extend_from_slice(common.finished.as_deref().unwrap_or_default());
+            self.extensions.renegotiation_info = Some(PayloadU8::new(info));
+        } else {
+            let offered = match &hello.renegotiation_info {
+                Some(info) if !info.0.is_empty() => {
+                    return Err(common.send_fatal_alert(
+                        AlertDescription::HandshakeFailure,
+                        Error::General("renegotiation_info is not empty in a first handshake".into()),
+                    ));
+                }
+                Some(_) => true,
+                None => scsv,
+            };
+            common.secure_renegotiation = offered;
+            if offered {
+                self.extensions.renegotiation_info = Some(PayloadU8::new(Vec::new()));
+            }
         }
 
         // Tickets:
@@ -219,6 +249,7 @@ impl ExtensionProcessing {
             self.extensions
                 .extended_master_secret_ack = Some(());
         }
+        Ok(())
     }
 
     fn validate_server_cert_type_extension(
@@ -427,6 +458,14 @@ impl ExpectClientHello {
                 PeerIncompatible::Tls12NotOffered,
             ));
         };
+
+        // A renegotiation keeps the version of the connection.
+        if cx.common.renegotiating && cx.common.negotiated_version != Some(version) {
+            return Err(cx.common.send_fatal_alert(
+                AlertDescription::HandshakeFailure,
+                Error::General("a renegotiation changed the protocol version".into()),
+            ));
+        }
 
         cx.common.negotiated_version = Some(version);
         cx.common.record_layer.wire_version = version.is_legacy().then_some(version);

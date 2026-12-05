@@ -14,7 +14,7 @@ use crate::msgs::base::Payload;
 use crate::msgs::codec::Codec;
 use crate::msgs::enums::{AlertLevel, KeyUpdateRequest};
 use crate::msgs::fragmenter::MessageFragmenter;
-use crate::msgs::handshake::{CertificateChain, HandshakeMessagePayload, ProtocolName};
+use crate::msgs::handshake::{CertificateChain, HandshakeMessagePayload, HandshakePayload, ProtocolName};
 use crate::msgs::message::{
     Message, MessagePayload, OutboundChunks, OutboundOpaqueMessage, OutboundPlainMessage,
     PlainMessage,
@@ -67,6 +67,14 @@ pub struct CommonState {
     pub(crate) refresh_traffic_keys_pending: bool,
     pub(crate) fips: bool,
     pub(crate) tls13_tickets_received: u32,
+    /// The peer showed RFC 5746 support in the first handshake.
+    pub(crate) secure_renegotiation: bool,
+    /// The config lets this connection renegotiate (TLS 1.2 and earlier, secure renegotiation only).
+    pub(crate) renegotiation_enabled: bool,
+    /// A renegotiation handshake is running.
+    pub(crate) renegotiating: bool,
+    /// Handshakes completed on this connection: one, plus one for each renegotiation.
+    pub(crate) handshakes: u32,
 }
 
 impl CommonState {
@@ -104,7 +112,37 @@ impl CommonState {
             refresh_traffic_keys_pending: false,
             fips: false,
             tls13_tickets_received: 0,
+            secure_renegotiation: false,
+            renegotiation_enabled: false,
+            renegotiating: false,
+            handshakes: 0,
         }
+    }
+
+    /// Sends a HelloRequest, which is outside the handshake transcript.
+    pub(crate) fn send_hello_request(&mut self) {
+        let hello_request = Message {
+            version: ProtocolVersion::TLSv1_2,
+            payload: MessagePayload::handshake(HandshakeMessagePayload(
+                HandshakePayload::HelloRequest,
+            )),
+        };
+        self.send_msg(hello_request, true);
+    }
+
+    /// Returns true while a renegotiation handshake is running: application data still flows.
+    pub fn is_renegotiating(&self) -> bool {
+        self.renegotiating
+    }
+
+    /// The handshakes this connection has completed, the first and each renegotiation.
+    pub fn handshake_count(&self) -> u32 {
+        self.handshakes
+    }
+
+    /// Whether the peer showed secure renegotiation support (RFC 5746) in the first handshake.
+    pub fn secure_renegotiation(&self) -> bool {
+        self.secure_renegotiation
     }
 
     /// Returns true if the caller should call [`Connection::write_tls`] as soon as possible.
@@ -251,7 +289,15 @@ impl CommonState {
     ) -> Result<Box<dyn State<Data>>, Error> {
         // For TLS1.2, outside of the handshake, send rejection alerts for
         // renegotiation requests.  These can occur any time.
-        if self.may_receive_application_data && !self.is_tls13() {
+        // A renegotiation lets application data through while its handshake runs.
+        if self.renegotiating && matches!(msg.payload, MessagePayload::ApplicationData(_)) {
+            if let MessagePayload::ApplicationData(payload) = msg.payload {
+                self.take_received_plaintext(payload);
+            }
+            return Ok(state);
+        }
+
+        if self.may_receive_application_data && !self.is_tls13() && !self.renegotiation_enabled {
             let reject_ty = match self.side {
                 Side::Client => HandshakeType::HelloRequest,
                 Side::Server => HandshakeType::ClientHello,
@@ -537,6 +583,8 @@ impl CommonState {
     /// Also flush `sendable_plaintext` if it is `Some`.
     pub(crate) fn start_traffic(&mut self, sendable_plaintext: &mut Option<&mut ChunkVecBuffer>) {
         self.may_receive_application_data = true;
+        self.renegotiating = false;
+        self.handshakes += 1;
         self.start_outgoing_traffic(sendable_plaintext);
     }
 

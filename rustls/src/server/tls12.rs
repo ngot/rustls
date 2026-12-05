@@ -1,3 +1,4 @@
+use crate::msgs::handshake::ServerExtensionsInput;
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
 use alloc::string::ToString;
@@ -194,6 +195,8 @@ mod client_hello {
                         )
                 });
 
+            // A renegotiation never resumes.
+            let resume_data = resume_data.filter(|_| !cx.common.renegotiating);
             if let Some(data) = resume_data {
                 return self.start_resumption(cx, client_hello, &client_hello.session_id, data);
             }
@@ -440,7 +443,7 @@ mod client_hello {
     ) -> Result<bool, Error> {
         let mut ep = hs::ExtensionProcessing::new(extra_exts);
         ep.process_common(config, cx, ocsp_response, hello, resumedata)?;
-        ep.process_tls12(config, hello, using_ems);
+        ep.process_tls12(config, cx.common, hello, using_ems)?;
         if suite.is_psk() {
             ep.extensions.session_ticket_ack = None;
             ep.send_ticket = false;
@@ -1080,7 +1083,9 @@ fn emit_ccs(common: &mut CommonState) {
         payload: MessagePayload::ChangeCipherSpec(ChangeCipherSpecPayload {}),
     };
 
-    common.send_msg(m, false);
+    // A renegotiation sends its CCS under the keys still in use.
+    let encrypted = common.record_layer.is_encrypting();
+    common.send_msg(m, encrypted);
 }
 
 fn emit_finished(
@@ -1184,7 +1189,10 @@ impl State<ServerConnectionData> for ExpectFinished {
 
         cx.common
             .start_traffic(&mut cx.sendable_plaintext);
+        cx.common.renegotiation_enabled =
+            self.config.allow_renegotiation && cx.common.secure_renegotiation;
         Ok(Box::new(ExpectTraffic {
+            config: self.config,
             secrets: self.secrets,
             _fin_verified,
         }))
@@ -1197,6 +1205,7 @@ impl State<ServerConnectionData> for ExpectFinished {
 
 // --- Process traffic ---
 struct ExpectTraffic {
+    config: Arc<ServerConfig>,
     secrets: ConnectionSecrets,
     _fin_verified: verify::FinishedMessageVerified,
 }
@@ -1212,6 +1221,21 @@ impl State<ServerConnectionData> for ExpectTraffic {
     where
         Self: 'm,
     {
+        // A ClientHello starts a renegotiation, when the connection may.
+        if cx.common.renegotiation_enabled && m.is_handshake_type(HandshakeType::ClientHello) {
+            let config = cx
+                .data
+                .renegotiation_config
+                .take()
+                .unwrap_or_else(|| self.config.clone());
+            cx.common.renegotiating = true;
+            return Box::new(hs::ExpectClientHello::new(
+                config,
+                ServerExtensionsInput::default(),
+            ))
+            .handle(cx, m);
+        }
+
         match m.payload {
             MessagePayload::ApplicationData(payload) => cx
                 .common

@@ -257,6 +257,12 @@ pub struct ClientConfig {
     /// [`write_tls`]: crate::ConnectionCommon::write_tls
     pub hold_final_flight: bool,
 
+    /// Renegotiate (RFC 5746) on a TLS 1.2 or earlier connection whose first handshake showed
+    /// secure renegotiation support: answer a server's HelloRequest, and let
+    /// [`ClientConnection::renegotiate`] start one. Off by default: a HelloRequest after the
+    /// handshake is refused with a `no_renegotiation` alert.
+    pub allow_renegotiation: bool,
+
     /// An externally provisioned PSK to offer in TLS 1.3 (RFC 8446 section 4.2.11), taking the
     /// place of a resumable session. A server that accepts it skips the certificate exchange;
     /// one that does not select it continues as an ordinary handshake.
@@ -785,6 +791,14 @@ mod connection {
             self.core.common_state.hold_output = false;
         }
 
+        /// Starts a renegotiation: a new ClientHello over the connection, while application
+        /// data keeps flowing. Fails unless [`ClientConfig::allow_renegotiation`] is set, the
+        /// connection is TLS 1.2 or earlier with secure renegotiation, and its handshake is
+        /// complete and no renegotiation is running.
+        pub fn renegotiate(&mut self) -> Result<(), Error> {
+            self.core.start_renegotiation()
+        }
+
         /// Make a new ClientConnection.  `config` controls how
         /// we behave in the TLS protocol, `name` is the
         /// name of the server we want to talk to.
@@ -943,9 +957,48 @@ impl ConnectionCore<ClientConnectionData> {
             sendable_plaintext: None,
         };
 
+        if config.allow_renegotiation {
+            cx.data.renegotiation = Some(RenegotiationInput {
+                config: config.clone(),
+                server_name: name.clone(),
+                extra_exts: extra_exts.clone(),
+            });
+        }
+
         let input = ClientHelloInput::new(name, &extra_exts, &mut cx, config)?;
         let state = input.start_handshake(extra_exts, &mut cx)?;
         Ok(Self::new(state, data, common_state))
+    }
+
+    /// Sends a ClientHello over the established connection.
+    pub(crate) fn start_renegotiation(&mut self) -> Result<(), Error> {
+        let common = &self.common_state;
+        if !common.renegotiation_enabled || common.renegotiating || common.is_handshaking() {
+            return Err(Error::General("renegotiation is not available".into()));
+        }
+        let Some(input) = self.data.renegotiation.take() else {
+            return Err(Error::General("renegotiation is not available".into()));
+        };
+        let result = {
+            let mut cx = hs::ClientContext {
+                common: &mut self.common_state,
+                data: &mut self.data,
+                sendable_plaintext: None,
+            };
+            ClientHelloInput::for_renegotiation(
+                input.server_name.clone(),
+                &input.extra_exts,
+                input.config.clone(),
+                &mut cx,
+            )
+            .and_then(|hello| {
+                cx.common.renegotiating = true;
+                hello.start_renegotiation(input.extra_exts.clone(), &mut cx)
+            })
+        };
+        self.data.renegotiation = Some(input);
+        self.state = Ok(result?);
+        Ok(())
     }
 
     #[cfg(feature = "std")]
@@ -1132,6 +1185,21 @@ pub struct ClientConnectionData {
     pub(super) ech_status: EchStatus,
     /// The version the `ClientHello` stated, which a static RSA premaster secret repeats.
     pub(super) hello_version: ProtocolVersion,
+    /// What a renegotiation needs again: the connection's config, server and extensions.
+    pub(super) renegotiation: Option<RenegotiationInput>,
+}
+
+pub(super) struct RenegotiationInput {
+    pub(super) config: Arc<ClientConfig>,
+    pub(super) server_name: ServerName<'static>,
+    pub(super) extra_exts: ClientExtensionsInput<'static>,
+}
+
+impl fmt::Debug for RenegotiationInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RenegotiationInput")
+            .finish_non_exhaustive()
+    }
 }
 
 impl ClientConnectionData {
@@ -1140,6 +1208,7 @@ impl ClientConnectionData {
             early_data: EarlyData::new(),
             ech_status: EchStatus::NotOffered,
             hello_version: ProtocolVersion::TLSv1_2,
+            renegotiation: None,
         }
     }
 }
