@@ -747,12 +747,16 @@ impl ExpectClientHello {
         // suite.
         let maybe_skxg = supported_groups
             .iter()
-            .find_map(|maybe_skxg| match maybe_skxg {
+            .enumerate()
+            .filter_map(|(index, maybe_skxg)| match maybe_skxg {
                 Some(skxg) => suite
                     .usable_for_kx_algorithm(skxg.name().key_exchange_algorithm())
-                    .then_some(*skxg),
+                    .then_some((index, *skxg)),
                 None => None,
-            });
+            })
+            // The lowest tuple first, then the client's order.
+            .min_by_key(|(index, skxg)| (skxg.priority_tuple(), *index))
+            .map(|(_, skxg)| skxg);
 
         if selected_version == ProtocolVersion::TLSv1_3 {
             // This unwrap is structurally guaranteed by the early return for `!ffdhe_possible && !ecdhe_possible`

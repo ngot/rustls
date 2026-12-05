@@ -444,6 +444,17 @@ pub trait SupportedKxGroup: Send + Sync + Debug {
     fn usable_for_version(&self, _version: ProtocolVersion) -> bool {
         true
     }
+
+    /// The server's priority tuple of this group, lowest first.
+    ///
+    /// A server picks, among the groups the client offers, one from the lowest-numbered tuple, and
+    /// the client's order decides inside a tuple. OpenSSL 3.5's group lists are built this way
+    /// (`DEFAULT_GROUPS` separates its tuples with `/`).
+    ///
+    /// The default puts every group in tuple 0, which leaves the choice to the client's order.
+    fn priority_tuple(&self) -> u8 {
+        0
+    }
 }
 
 /// An in-progress key exchange originating from a [`SupportedKxGroup`].
