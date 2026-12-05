@@ -211,6 +211,7 @@ impl Tls12AeadAlgorithm for GcmAlgorithm {
 
     fn key_block_shape(&self) -> KeyBlockShape {
         KeyBlockShape {
+            mac_key_len: 0,
             enc_key_len: self.0.key_len(),
             fixed_iv_len: 4,
             explicit_nonce_len: 8,
@@ -261,6 +262,7 @@ impl Tls12AeadAlgorithm for ChaCha20Poly1305 {
 
     fn key_block_shape(&self) -> KeyBlockShape {
         KeyBlockShape {
+            mac_key_len: 0,
             enc_key_len: 32,
             fixed_iv_len: 12,
             explicit_nonce_len: 0,

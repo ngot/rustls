@@ -202,12 +202,17 @@ impl ConnectionSecrets {
     /// and the session's `secrets`.
     pub(crate) fn make_cipher_pair(&self, side: Side) -> MessageCipherPair {
         // Make a key block, and chop it up.
-        // Note: we don't implement any ciphersuites with nonzero mac_key_len.
         let key_block = self.make_key_block();
         let shape = self.suite.aead_alg.key_block_shape();
 
-        let (client_write_key, key_block) = key_block.split_at(shape.enc_key_len);
-        let (server_write_key, key_block) = key_block.split_at(shape.enc_key_len);
+        let (client_mac, key_block) = key_block.split_at(shape.mac_key_len);
+        let (server_mac, key_block) = key_block.split_at(shape.mac_key_len);
+        let (client_enc, key_block) = key_block.split_at(shape.enc_key_len);
+        let (server_enc, key_block) = key_block.split_at(shape.enc_key_len);
+        let client_write_key = [client_mac, client_enc].concat();
+        let server_write_key = [server_mac, server_enc].concat();
+        let (client_write_key, server_write_key) =
+            (client_write_key.as_slice(), server_write_key.as_slice());
         let (client_write_iv, key_block) = key_block.split_at(shape.fixed_iv_len);
         let (server_write_iv, extra) = key_block.split_at(shape.fixed_iv_len);
 
@@ -239,7 +244,8 @@ impl ConnectionSecrets {
     fn make_key_block(&self) -> Vec<u8> {
         let shape = self.suite.aead_alg.key_block_shape();
 
-        let len = (shape.enc_key_len + shape.fixed_iv_len) * 2 + shape.explicit_nonce_len;
+        let len = (shape.mac_key_len + shape.enc_key_len + shape.fixed_iv_len) * 2
+            + shape.explicit_nonce_len;
 
         let mut out = vec![0u8; len];
 
@@ -310,8 +316,13 @@ impl ConnectionSecrets {
         let key_block = self.make_key_block();
         let shape = self.suite.aead_alg.key_block_shape();
 
-        let (client_key, key_block) = key_block.split_at(shape.enc_key_len);
-        let (server_key, key_block) = key_block.split_at(shape.enc_key_len);
+        let (client_mac, key_block) = key_block.split_at(shape.mac_key_len);
+        let (server_mac, key_block) = key_block.split_at(shape.mac_key_len);
+        let (client_enc, key_block) = key_block.split_at(shape.enc_key_len);
+        let (server_enc, key_block) = key_block.split_at(shape.enc_key_len);
+        let client_key = [client_mac, client_enc].concat();
+        let server_key = [server_mac, server_enc].concat();
+        let (client_key, server_key) = (client_key.as_slice(), server_key.as_slice());
         let (client_iv, key_block) = key_block.split_at(shape.fixed_iv_len);
         let (server_iv, explicit_nonce) = key_block.split_at(shape.fixed_iv_len);
 
