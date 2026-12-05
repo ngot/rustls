@@ -934,12 +934,11 @@ pub(super) fn process_client_hello<'m>(
 
     let sig_schemes = match &client_hello.signature_schemes {
         Some(schemes) => schemes.to_owned(),
-        // TLS1.0 and TLS1.1 clients have no such extension; they take SHA-1 with RSA or ECDSA
-        // (RFC 5246 section 7.4.1.4.1).
-        None if u16::from(client_hello.client_version) < u16::from(ProtocolVersion::TLSv1_2)
-            && client_hello
-                .supported_versions
-                .is_none() =>
+        // A client of TLS1.2 or older that omits the extension takes SHA-1 with RSA or ECDSA
+        // (RFC 5246 section 7.4.1.4.1); a client that offers TLS1.3 must send it.
+        None if client_hello
+            .supported_versions
+            .is_none() =>
         {
             alloc::vec![
                 SignatureScheme::RSA_PKCS1_SHA1,
