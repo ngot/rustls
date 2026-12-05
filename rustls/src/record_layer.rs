@@ -29,6 +29,10 @@ pub(crate) struct RecordLayer {
     has_decrypted: bool,
     encrypt_state: DirectionState,
     decrypt_state: DirectionState,
+    /// Ciphers prepared while the current ones are active (a renegotiation): they take over at
+    /// `start_encrypting` and `start_decrypting`.
+    pending_encrypter: Option<(Box<dyn MessageEncrypter>, u64)>,
+    pending_decrypter: Option<Box<dyn MessageDecrypter>>,
 
     // Message encrypted with other keys may be encountered, so failures
     // should be swallowed by the caller.  This struct tracks the amount
@@ -51,6 +55,8 @@ impl RecordLayer {
             has_decrypted: false,
             encrypt_state: DirectionState::Invalid,
             decrypt_state: DirectionState::Invalid,
+            pending_encrypter: None,
+            pending_decrypter: None,
             trial_decryption_len: None,
             wire_version: None,
         }
@@ -135,6 +141,10 @@ impl RecordLayer {
         cipher: Box<dyn MessageEncrypter>,
         max_messages: u64,
     ) {
+        if self.encrypt_state == DirectionState::Active {
+            self.pending_encrypter = Some((cipher, max_messages));
+            return;
+        }
         self.message_encrypter = cipher;
         self.write_seq = 0;
         self.write_seq_max = min(SEQ_SOFT_LIMIT, max_messages);
@@ -144,6 +154,10 @@ impl RecordLayer {
     /// Prepare to use the given `MessageDecrypter` for future message decryption.
     /// It is not used until you call `start_decrypting`.
     pub(crate) fn prepare_message_decrypter(&mut self, cipher: Box<dyn MessageDecrypter>) {
+        if self.decrypt_state == DirectionState::Active {
+            self.pending_decrypter = Some(cipher);
+            return;
+        }
         self.message_decrypter = cipher;
         self.read_seq = 0;
         self.decrypt_state = DirectionState::Prepared;
@@ -152,14 +166,25 @@ impl RecordLayer {
     /// Start using the `MessageEncrypter` previously provided to the previous
     /// call to `prepare_message_encrypter`.
     pub(crate) fn start_encrypting(&mut self) {
-        debug_assert!(self.encrypt_state == DirectionState::Prepared);
+        if let Some((cipher, max_messages)) = self.pending_encrypter.take() {
+            self.message_encrypter = cipher;
+            self.write_seq = 0;
+            self.write_seq_max = min(SEQ_SOFT_LIMIT, max_messages);
+        } else {
+            debug_assert!(self.encrypt_state == DirectionState::Prepared);
+        }
         self.encrypt_state = DirectionState::Active;
     }
 
     /// Start using the `MessageDecrypter` previously provided to the previous
     /// call to `prepare_message_decrypter`.
     pub(crate) fn start_decrypting(&mut self) {
-        debug_assert!(self.decrypt_state == DirectionState::Prepared);
+        if let Some(cipher) = self.pending_decrypter.take() {
+            self.message_decrypter = cipher;
+            self.read_seq = 0;
+        } else {
+            debug_assert!(self.decrypt_state == DirectionState::Prepared);
+        }
         self.decrypt_state = DirectionState::Active;
     }
 
@@ -221,6 +246,10 @@ impl RecordLayer {
 
     /// Return true if we have ever decrypted a message. This is used in place
     /// of checking the read_seq since that will be reset on key updates.
+    pub(crate) fn is_decrypting(&self) -> bool {
+        self.decrypt_state == DirectionState::Active
+    }
+
     pub(crate) fn has_decrypted(&self) -> bool {
         self.has_decrypted
     }

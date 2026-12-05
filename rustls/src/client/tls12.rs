@@ -1575,6 +1575,8 @@ impl State<ClientConnectionData> for ExpectFinished {
 
         cx.common
             .start_traffic(&mut cx.sendable_plaintext);
+        cx.common.renegotiation_enabled =
+            st.config.allow_renegotiation && cx.common.secure_renegotiation;
         Ok(Box::new(ExpectTraffic {
             secrets: st.secrets,
             _cert_verified: st.cert_verified,
@@ -1617,6 +1619,25 @@ impl State<ClientConnectionData> for ExpectTraffic {
     where
         Self: 'm,
     {
+        // A HelloRequest asks for a renegotiation, when the connection may.
+        if cx.common.renegotiation_enabled && m.is_handshake_type(HandshakeType::HelloRequest) {
+            let Some(input) = cx.data.renegotiation.take() else {
+                return Err(Error::General("renegotiation is not available".into()));
+            };
+            let next = hs::ClientHelloInput::for_renegotiation(
+                input.server_name.clone(),
+                &input.extra_exts,
+                input.config.clone(),
+                cx,
+            )
+            .and_then(|hello| {
+                cx.common.begin_renegotiation();
+                hello.start_renegotiation(input.extra_exts.clone(), cx)
+            });
+            cx.data.renegotiation = Some(input);
+            return next;
+        }
+
         match m.payload {
             MessagePayload::ApplicationData(payload) => cx
                 .common

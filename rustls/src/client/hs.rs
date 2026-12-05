@@ -76,9 +76,42 @@ pub(super) struct ClientHelloInput {
     pub(super) session_id: SessionId,
     pub(super) server_name: ServerName<'static>,
     pub(super) prev_ech_ext: Option<EncryptedClientHello>,
+    /// A renegotiation: the Finished of the handshake being renegotiated, which the hello repeats.
+    pub(super) renegotiation: Option<Vec<u8>>,
 }
 
 impl ClientHelloInput {
+    /// The hello of a renegotiation: no resumption, and the version of the connection.
+    pub(super) fn for_renegotiation(
+        server_name: ServerName<'static>,
+        extra_exts: &ClientExtensionsInput<'_>,
+        config: Arc<ClientConfig>,
+        cx: &mut ClientContext<'_>,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            resuming: None,
+            random: Random::new(config.provider.secure_random)?,
+            sent_tls13_fake_ccs: false,
+            hello: ClientHelloDetails::new(
+                extra_exts
+                    .protocols
+                    .clone()
+                    .unwrap_or_default(),
+                crate::rand::random_u16(config.provider.secure_random)?,
+            ),
+            session_id: SessionId::empty(),
+            server_name,
+            prev_ech_ext: None,
+            renegotiation: Some(
+                cx.common
+                    .finished
+                    .clone()
+                    .unwrap_or_default(),
+            ),
+            config,
+        })
+    }
+
     /// The session standing for the external PSK the config's provider offers for this server.
     fn external_psk(
         server_name: &ServerName<'static>,
@@ -184,8 +217,36 @@ impl ClientHelloInput {
             session_id,
             server_name,
             prev_ech_ext: None,
+            renegotiation: None,
             config,
         })
+    }
+
+    /// Sends the ClientHello of a renegotiation.
+    pub(super) fn start_renegotiation(
+        self,
+        extra_exts: ClientExtensionsInput<'static>,
+        cx: &mut ClientContext<'_>,
+    ) -> NextStateOrError<'static> {
+        let mut transcript_buffer = HandshakeHashBuffer::new();
+        if self
+            .config
+            .client_auth_cert_resolver
+            .has_certs()
+        {
+            transcript_buffer.set_client_auth_enabled();
+        }
+
+        emit_client_hello_for_retry(
+            transcript_buffer,
+            None,
+            None,
+            extra_exts,
+            None,
+            self,
+            cx,
+            None,
+        )
     }
 
     pub(super) fn start_handshake(
@@ -252,14 +313,28 @@ fn emit_client_hello_for_retry(
     // builder semantics.
     let forbids_tls12 = cx.common.is_quic() || ech_state.is_some();
 
-    let supported_versions = SupportedProtocolVersions {
-        tls12: config.supports_version(ProtocolVersion::TLSv1_2, cx.common.protocol)
-            && !forbids_tls12,
-        tls11: config.supports_version(ProtocolVersion::TLSv1_1, cx.common.protocol)
-            && !forbids_tls12,
-        tls10: config.supports_version(ProtocolVersion::TLSv1_0, cx.common.protocol)
-            && !forbids_tls12,
-        tls13: config.supports_version(ProtocolVersion::TLSv1_3, cx.common.protocol),
+    // A renegotiation offers the version the connection already has, and nothing else.
+    let renegotiated = input
+        .renegotiation
+        .is_some()
+        .then_some(cx.common.negotiated_version)
+        .flatten();
+    let supported_versions = match renegotiated {
+        Some(version) => SupportedProtocolVersions {
+            tls12: version == ProtocolVersion::TLSv1_2,
+            tls11: version == ProtocolVersion::TLSv1_1,
+            tls10: version == ProtocolVersion::TLSv1_0,
+            tls13: false,
+        },
+        None => SupportedProtocolVersions {
+            tls12: config.supports_version(ProtocolVersion::TLSv1_2, cx.common.protocol)
+                && !forbids_tls12,
+            tls11: config.supports_version(ProtocolVersion::TLSv1_1, cx.common.protocol)
+                && !forbids_tls12,
+            tls10: config.supports_version(ProtocolVersion::TLSv1_0, cx.common.protocol)
+                && !forbids_tls12,
+            tls13: config.supports_version(ProtocolVersion::TLSv1_3, cx.common.protocol),
+        },
     };
     // The version a ClientHello states is the highest of the TLS1.2 family it offers
     // (RFC 5246 appendix E); TLS1.3 clients keep 1.2 and use the extension.
@@ -469,8 +544,10 @@ fn emit_client_hello_for_retry(
         })
         .collect();
 
-    if supported_versions.tls12 || supported_versions.tls11 || supported_versions.tls10 {
-        // We don't do renegotiation at all, in fact.
+    if let Some(verify_data) = &input.renegotiation {
+        // RFC 5746 section 3.5: a renegotiation carries the extension, not the SCSV.
+        exts.renegotiation_info = Some(crate::msgs::base::PayloadU8::new(verify_data.clone()));
+    } else if supported_versions.tls12 || supported_versions.tls11 || supported_versions.tls10 {
         cipher_suites.push(CipherSuite::TLS_EMPTY_RENEGOTIATION_INFO_SCSV);
     }
 
@@ -839,6 +916,50 @@ impl State<ClientConnectionData> for ExpectServerHello {
                 AlertDescription::UnsupportedExtension,
                 PeerMisbehaved::UnsolicitedServerHelloExtension,
             ));
+        }
+
+        if self.input.renegotiation.is_some() && cx.common.negotiated_version != Some(version) {
+            return Err(cx.common.send_fatal_alert(
+                AlertDescription::HandshakeFailure,
+                Error::General("a renegotiation changed the protocol version".into()),
+            ));
+        }
+
+        // Secure renegotiation, RFC 5746 section 3.4 and 3.5.
+        if version != TLSv1_3 {
+            let info = server_hello
+                .renegotiation_info
+                .as_ref()
+                .map(|info| info.0.as_slice());
+            match &self.input.renegotiation {
+                Some(client_verify) => {
+                    let mut expected = client_verify.clone();
+                    expected.extend_from_slice(
+                        cx.common
+                            .peer_finished
+                            .as_deref()
+                            .unwrap_or_default(),
+                    );
+                    if info != Some(expected.as_slice()) {
+                        return Err(cx.common.send_fatal_alert(
+                            AlertDescription::HandshakeFailure,
+                            Error::General("renegotiation_info does not match".into()),
+                        ));
+                    }
+                }
+                None => match info {
+                    Some([]) => cx.common.secure_renegotiation = true,
+                    Some(_) => {
+                        return Err(cx.common.send_fatal_alert(
+                            AlertDescription::HandshakeFailure,
+                            Error::General(
+                                "renegotiation_info is not empty in a first handshake".into(),
+                            ),
+                        ));
+                    }
+                    None => cx.common.secure_renegotiation = false,
+                },
+            }
         }
 
         cx.common.negotiated_version = Some(version);

@@ -302,6 +302,12 @@ pub struct ServerConfig {
     /// which is supported by the client.
     pub ignore_client_order: bool,
 
+    /// Accept renegotiation (RFC 5746) on a TLS 1.2 or earlier connection whose first handshake
+    /// showed secure renegotiation support, and let [`ServerConnection::request_renegotiation`]
+    /// ask for one. Off by default: a ClientHello after the handshake is refused with a
+    /// `no_renegotiation` alert.
+    pub allow_renegotiation: bool,
+
     /// The maximum size of plaintext input to be emitted in a single TLS record.
     /// A value of None is equivalent to the [TLS maximum] of 16 kB.
     ///
@@ -693,6 +699,35 @@ mod connection {
         /// The server name is also used to match sessions during session resumption.
         pub fn server_name(&self) -> Option<&str> {
             self.inner.core.get_sni_str()
+        }
+
+        /// Asks the client to renegotiate with a HelloRequest, and runs the next handshake
+        /// with `config` when it is given (a client certificate request, for one).
+        ///
+        /// Fails unless [`ServerConfig::allow_renegotiation`] is set, the connection is TLS 1.2
+        /// or earlier with secure renegotiation, and its handshake is complete.
+        pub fn request_renegotiation(
+            &mut self,
+            config: Option<Arc<ServerConfig>>,
+        ) -> Result<(), Error> {
+            let common = &mut self.inner.core.common_state;
+            if !common.renegotiation_enabled {
+                return Err(Error::General(
+                    "renegotiation is not enabled for this connection".into(),
+                ));
+            }
+            if common.renegotiating || common.is_handshaking() {
+                return Err(Error::General("a handshake is running".into()));
+            }
+            self.inner
+                .core
+                .data
+                .renegotiation_config = config;
+            self.inner
+                .core
+                .common_state
+                .send_hello_request();
+            Ok(())
         }
 
         /// Application-controlled portion of the resumption ticket supplied by the client, if any.
@@ -1273,6 +1308,8 @@ pub struct ServerConnectionData {
     pub(super) early_data: EarlyDataState,
     /// The version the `ClientHello` stated, which a static RSA premaster secret repeats.
     pub(super) client_hello_version: Option<ProtocolVersion>,
+    /// The config the next renegotiation uses instead of the connection's own.
+    pub(super) renegotiation_config: Option<Arc<ServerConfig>>,
 }
 
 impl ServerConnectionData {

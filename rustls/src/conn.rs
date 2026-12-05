@@ -1037,8 +1037,15 @@ impl<Data> ConnectionCore<Data> {
                 }
 
                 let allowed_plaintext = match message.typ {
-                    // CCS messages are always plaintext.
-                    ContentType::ChangeCipherSpec => true,
+                    // CCS messages are plaintext, except in a TLS1.2 renegotiation, which sends
+                    // them under the keys still in use (RFC 5246 section 7.1).
+                    ContentType::ChangeCipherSpec => {
+                        version_is_tls13
+                            || !self
+                                .common_state
+                                .record_layer
+                                .is_decrypting()
+                    }
                     // Alerts are allowed to be plaintext if-and-only-if:
                     // * The negotiated protocol version is TLS 1.3. - In TLS 1.2 it is unambiguous when
                     //   keying changes based on the CCS message. Only TLS 1.3 requires these heuristics.
