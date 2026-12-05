@@ -9652,6 +9652,34 @@ fn external_psk_with_an_unknown_identity_and_no_certificate_is_a_handshake_failu
 }
 
 #[test]
+fn external_psk_picks_a_sha256_suite_when_the_client_prefers_sha384() {
+    let kt = KeyType::Rsa2048;
+    let provider = CryptoProvider {
+        cipher_suites: vec![
+            cipher_suite::TLS13_AES_256_GCM_SHA384,
+            cipher_suite::TLS13_AES_128_GCM_SHA256,
+        ],
+        ..provider::default_provider()
+    };
+    let mut client_config = make_client_config(kt, &provider);
+    client_config.psk_provider = Some(Arc::new(OfferPsk(b"UserA".to_vec(), vec![7u8; 32])));
+    let mut server_config = make_server_config(kt, &provider);
+    server_config.cert_resolver = Arc::new(rustls::server::ResolvesServerCertUsingSni::new());
+    server_config.psk_resolver = Some(Arc::new(TestPsks(vec![(b"UserA".to_vec(), vec![7u8; 32])])));
+    let (mut client, mut server) = make_pair_for_configs(client_config, server_config);
+    do_handshake(&mut client, &mut server);
+
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Resumed));
+    assert_eq!(
+        client
+            .negotiated_cipher_suite()
+            .unwrap()
+            .suite(),
+        rustls::CipherSuite::TLS13_AES_128_GCM_SHA256
+    );
+}
+
+#[test]
 fn external_psk_not_known_falls_back_to_the_certificate() {
     let (mut client, mut server) = psk_pair(&[], b"UserC", &[7u8; 32], true);
     do_handshake(&mut client, &mut server);
