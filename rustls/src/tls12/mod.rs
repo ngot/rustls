@@ -63,6 +63,23 @@ impl Tls12CipherSuite {
         )
     }
 
+    /// Whether this is a static RSA suite (RFC 5246 section 7.4.7.1): the client encrypts the
+    /// premaster secret to the certificate, and the server sends no `ServerKeyExchange`.
+    ///
+    /// These suites carry an `ECDHE` `kx` that is never used, as the PSK suites do, so that the
+    /// provider checks and the suite selection treat them like any other suite.
+    pub fn is_rsa_kx(&self) -> bool {
+        matches!(
+            self.common.suite,
+            CipherSuite::TLS_RSA_WITH_AES_128_CBC_SHA
+                | CipherSuite::TLS_RSA_WITH_AES_256_CBC_SHA
+                | CipherSuite::TLS_RSA_WITH_AES_128_CBC_SHA256
+                | CipherSuite::TLS_RSA_WITH_AES_256_CBC_SHA256
+                | CipherSuite::TLS_RSA_WITH_AES_128_GCM_SHA256
+                | CipherSuite::TLS_RSA_WITH_AES_256_GCM_SHA384
+        )
+    }
+
     /// Resolve the set of supported [`SignatureScheme`]s from the
     /// offered signature schemes.  If we return an empty
     /// set, the handshake terminates.
@@ -162,6 +179,16 @@ impl ConnectionSecrets {
         premaster.extend_from_slice(&(psk.len() as u16).to_be_bytes());
         premaster.extend_from_slice(psk);
 
+        Self::from_premaster(&premaster, ems_seed, randoms, suite)
+    }
+
+    /// The secrets of a premaster secret that is not a Diffie-Hellman result (PSK, static RSA).
+    pub(crate) fn from_premaster(
+        premaster: &[u8],
+        ems_seed: Option<hash::Output>,
+        randoms: ConnectionRandoms,
+        suite: &'static Tls12CipherSuite,
+    ) -> Self {
         let mut ret = Self {
             randoms,
             suite,
@@ -176,7 +203,7 @@ impl ConnectionSecrets {
         };
         ret.suite.prf_provider.for_secret(
             &mut ret.master_secret,
-            &premaster,
+            premaster,
             label.as_bytes(),
             seed.as_ref(),
         );

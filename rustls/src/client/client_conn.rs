@@ -265,6 +265,10 @@ pub struct ClientConfig {
     /// cipher suite with that hash.
     pub psk_provider: Option<Arc<dyn crate::psk::ProvidesClientPsk>>,
 
+    /// Encrypts the premaster secret of the static RSA suites (RFC 5246 section 7.4.7.1) to the
+    /// server certificate. Without it the client offers none of those suites.
+    pub rsa_encrypter: Option<Arc<dyn crate::rsa_kx::RsaEncrypter>>,
+
     /// If set to `true`, requires the server to support the extended
     /// master secret extraction method defined in [RFC 7627].
     ///

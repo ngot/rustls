@@ -89,6 +89,11 @@ path = "tests/runners/api_mac_key.rs"
 required-features = ["tls12"]
 
 [[test]]
+name = "api_rsa_kx"
+path = "tests/runners/api_rsa_kx.rs"
+required-features = ["tls12"]
+
+[[test]]
 name = "bogo"
 path = "tests/bogo.rs"
 
