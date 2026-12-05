@@ -279,15 +279,21 @@ fn emit_client_hello_for_retry(
 
     let mut exts = Box::new(ClientExtensions {
         // offer groups which are usable for any offered version
-        named_groups: Some(
-            config
+        named_groups: Some({
+            // A group may be listed once for each version it is usable with: offer it once.
+            let mut names: Vec<NamedGroup> = Vec::new();
+            for skxg in config
                 .provider
                 .kx_groups
                 .iter()
                 .filter(|skxg| supported_versions.any(|v| skxg.usable_for_version(v.family())))
-                .map(|skxg| skxg.name())
-                .collect(),
-        ),
+            {
+                if !names.contains(&skxg.name()) {
+                    names.push(skxg.name());
+                }
+            }
+            names
+        }),
         // A client without TLS1.3 states its version in the hello alone.
         supported_versions: (!legacy_only).then_some(supported_versions),
         signature_schemes: Some(
