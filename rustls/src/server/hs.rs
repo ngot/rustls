@@ -474,6 +474,10 @@ impl ExpectClientHello {
                     .as_deref()
                     .unwrap_or_default(),
                 &client_hello.cipher_suites,
+                client_hello
+                    .preshared_key_offer
+                    .is_some()
+                    && self.config.psk_resolver.is_some(),
             )
             .map_err(|incompat| {
                 cx.common
@@ -562,6 +566,7 @@ impl ExpectClientHello {
         protocol: Protocol,
         client_groups: &[NamedGroup],
         client_suites: &[CipherSuite],
+        prefer_sha256: bool,
     ) -> Result<(SupportedCipherSuite, &'static dyn SupportedKxGroup), PeerIncompatible> {
         // Determine which `KeyExchangeAlgorithm`s are theoretically possible, based
         // on the offered and supported groups.
@@ -612,7 +617,7 @@ impl ExpectClientHello {
             return Err(PeerIncompatible::NoKxGroupsInCommon);
         }
 
-        let mut suitable_suites_iter = self
+        let suitable_suites_iter = self
             .config
             .provider
             .cipher_suites
@@ -644,16 +649,45 @@ impl ExpectClientHello {
         // proposes FFDHE4096 and we only support FFDHE2048), so we ignore that requirement here,
         // and continue to send HandshakeFailure.
 
+        // An external PSK is tied to SHA-256, so a client that offers one is answered with a
+        // SHA-256 suite when it offers any, whatever the preference order.
+        let is_sha256 = |suite: &&SupportedCipherSuite| {
+            matches!(
+                suite.suite(),
+                CipherSuite::TLS13_AES_128_GCM_SHA256 | CipherSuite::TLS13_CHACHA20_POLY1305_SHA256
+            )
+        };
         let suite = if self.config.ignore_client_order {
-            suitable_suites_iter.find(|suite| client_suites.contains(&suite.suite()))
+            let suitable_suites = suitable_suites_iter
+                .filter(|suite| client_suites.contains(&suite.suite()))
+                .collect::<Vec<_>>();
+            suitable_suites
+                .iter()
+                .find(|suite| prefer_sha256 && is_sha256(suite))
+                .or_else(|| suitable_suites.first())
+                .copied()
         } else {
             let suitable_suites = suitable_suites_iter.collect::<Vec<_>>();
-            client_suites
-                .iter()
-                .find_map(|client_suite| {
-                    suitable_suites
+            let preferred = prefer_sha256
+                .then(|| {
+                    client_suites
                         .iter()
-                        .find(|x| *client_suite == x.suite())
+                        .find_map(|client_suite| {
+                            suitable_suites
+                                .iter()
+                                .find(|x| *client_suite == x.suite() && is_sha256(x))
+                        })
+                })
+                .flatten();
+            preferred
+                .or_else(|| {
+                    client_suites
+                        .iter()
+                        .find_map(|client_suite| {
+                            suitable_suites
+                                .iter()
+                                .find(|x| *client_suite == x.suite())
+                        })
                 })
                 .copied()
         }
