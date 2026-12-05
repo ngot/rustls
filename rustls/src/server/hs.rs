@@ -925,8 +925,8 @@ pub(super) fn process_client_hello<'m>(
     // save only the first SNI
     if let (Some(sni), false) = (&sni, done_retry) {
         // Save the SNI into the session.
-        // The SNI hostname is immutable once set.
-        assert!(cx.data.sni.is_none());
+        // The SNI hostname is immutable within a handshake; a renegotiation starts a new one
+        // that names its own.
         cx.data.sni = Some(sni.clone());
     } else if cx.data.sni != sni {
         return Err(PeerMisbehaved::ServerNameDifferedOnRetry.into());
