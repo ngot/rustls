@@ -1124,6 +1124,9 @@ impl State<ClientConnectionData> for ExpectServerDone<'_> {
             ));
         };
         cx.common.kx_state = KxState::Start(skxg);
+        if let ServerKeyExchangeParams::Dh(dh) = &kx_params {
+            cx.common.ffdhe_prime_bits = Some(crate::common_state::bit_len(dh.as_ffdhe_group().p));
+        }
         let kx = match started {
             Some(kx) => kx.map_err(|err| {
                 cx.common
