@@ -475,8 +475,14 @@ impl ClientConfig {
                 .provider
                 .cipher_suites
                 .iter()
-                .any(|cs| cs.version().version == v)
-            && protocol.supports_version(v)
+                .any(|cs| {
+                    cs.version().version == v.family()
+                        && (!v.is_legacy()
+                            || cs
+                                .tls12()
+                                .is_some_and(|s| s.usable_before_tls12()))
+                })
+            && protocol.supports_version(v.family())
     }
 
     #[cfg(feature = "std")]
@@ -1124,6 +1130,8 @@ impl std::error::Error for EarlyDataError {}
 pub struct ClientConnectionData {
     pub(super) early_data: EarlyData,
     pub(super) ech_status: EchStatus,
+    /// The version the `ClientHello` stated, which a static RSA premaster secret repeats.
+    pub(super) hello_version: ProtocolVersion,
 }
 
 impl ClientConnectionData {
@@ -1131,6 +1139,7 @@ impl ClientConnectionData {
         Self {
             early_data: EarlyData::new(),
             ech_status: EchStatus::NotOffered,
+            hello_version: ProtocolVersion::TLSv1_2,
         }
     }
 }

@@ -712,6 +712,8 @@ impl TlsListElement for KeyShareEntry {
 pub(crate) struct SupportedProtocolVersions {
     pub(crate) tls13: bool,
     pub(crate) tls12: bool,
+    pub(crate) tls11: bool,
+    pub(crate) tls10: bool,
 }
 
 impl SupportedProtocolVersions {
@@ -721,6 +723,12 @@ impl SupportedProtocolVersions {
             return true;
         }
         if self.tls12 && filter(ProtocolVersion::TLSv1_2) {
+            return true;
+        }
+        if self.tls11 && filter(ProtocolVersion::TLSv1_1) {
+            return true;
+        }
+        if self.tls10 && filter(ProtocolVersion::TLSv1_0) {
             return true;
         }
         false
@@ -740,21 +748,36 @@ impl Codec<'_> for SupportedProtocolVersions {
         if self.tls12 {
             ProtocolVersion::TLSv1_2.encode(inner.buf);
         }
+        if self.tls11 {
+            ProtocolVersion::TLSv1_1.encode(inner.buf);
+        }
+        if self.tls10 {
+            ProtocolVersion::TLSv1_0.encode(inner.buf);
+        }
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
         let mut tls12 = false;
         let mut tls13 = false;
+        let mut tls11 = false;
+        let mut tls10 = false;
 
         for pv in TlsListIter::<ProtocolVersion>::new(reader)? {
             match pv? {
                 ProtocolVersion::TLSv1_3 => tls13 = true,
                 ProtocolVersion::TLSv1_2 => tls12 = true,
+                ProtocolVersion::TLSv1_1 => tls11 = true,
+                ProtocolVersion::TLSv1_0 => tls10 = true,
                 _ => continue,
             };
         }
 
-        Ok(Self { tls13, tls12 })
+        Ok(Self {
+            tls13,
+            tls12,
+            tls11,
+            tls10,
+        })
     }
 }
 
@@ -2213,13 +2236,21 @@ impl Codec<'_> for ServerKeyExchangePayload {
 
 impl ServerKeyExchangePayload {
     #[cfg(feature = "tls12")]
-    pub(crate) fn unwrap_given_kxa(&self, kxa: KeyExchangeAlgorithm) -> Option<ServerKeyExchange> {
+    pub(crate) fn unwrap_given_kxa(
+        &self,
+        kxa: KeyExchangeAlgorithm,
+        legacy: bool,
+    ) -> Option<ServerKeyExchange> {
         if let Self::Unknown(unk) = self {
             let mut rd = Reader::init(unk.bytes());
 
+            let params = ServerKeyExchangeParams::decode(&mut rd, kxa).ok()?;
             let result = ServerKeyExchange {
-                params: ServerKeyExchangeParams::decode(&mut rd, kxa).ok()?,
-                dss: DigitallySignedStruct::read(&mut rd).ok()?,
+                params,
+                dss: match legacy {
+                    true => DigitallySignedStruct::read_legacy(&mut rd).ok()?,
+                    false => DigitallySignedStruct::read(&mut rd).ok()?,
+                },
             };
 
             if !rd.any_left() {
@@ -2282,12 +2313,28 @@ pub(crate) struct CertificateRequestPayload {
     pub(crate) certtypes: Vec<ClientCertificateType>,
     pub(crate) sigschemes: Vec<SignatureScheme>,
     pub(crate) canames: Vec<DistinguishedName>,
+    /// Whether this is the TLS1.0 or TLS1.1 form, with no scheme list.
+    pub(crate) legacy: bool,
+}
+
+impl CertificateRequestPayload {
+    /// The TLS1.0 and TLS1.1 message has no signature scheme list (RFC 4346 section 7.4.4).
+    pub(crate) fn read_legacy(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
+        Ok(Self {
+            certtypes: Vec::read(r)?,
+            sigschemes: Vec::new(),
+            canames: Vec::read(r)?,
+            legacy: true,
+        })
+    }
 }
 
 impl Codec<'_> for CertificateRequestPayload {
     fn encode(&self, bytes: &mut Vec<u8>) {
         self.certtypes.encode(bytes);
-        self.sigschemes.encode(bytes);
+        if !self.legacy {
+            self.sigschemes.encode(bytes);
+        }
         self.canames.encode(bytes);
     }
 
@@ -2304,6 +2351,7 @@ impl Codec<'_> for CertificateRequestPayload {
                 certtypes,
                 sigschemes,
                 canames,
+                legacy: false,
             })
         }
     }
@@ -2770,14 +2818,21 @@ impl<'a> HandshakeMessagePayload<'a> {
                 HandshakePayload::CertificateRequestTls13(p)
             }
             HandshakeType::CertificateRequest => {
-                let p = CertificateRequestPayload::read(&mut sub)?;
+                let p = match vers.is_legacy() {
+                    true => CertificateRequestPayload::read_legacy(&mut sub)?,
+                    false => CertificateRequestPayload::read(&mut sub)?,
+                };
                 HandshakePayload::CertificateRequest(p)
             }
             HandshakeType::CompressedCertificate => HandshakePayload::CompressedCertificate(
                 CompressedCertificatePayload::read(&mut sub)?,
             ),
             HandshakeType::CertificateVerify => {
-                HandshakePayload::CertificateVerify(DigitallySignedStruct::read(&mut sub)?)
+                HandshakePayload::CertificateVerify(if vers.is_legacy() {
+                    DigitallySignedStruct::read_legacy(&mut sub)?
+                } else {
+                    DigitallySignedStruct::read(&mut sub)?
+                })
             }
             HandshakeType::NewSessionTicket if vers == ProtocolVersion::TLSv1_3 => {
                 let p = NewSessionTicketPayloadTls13::read(&mut sub)?;

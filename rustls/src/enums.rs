@@ -108,6 +108,21 @@ enum_builder! {
     }
 }
 
+impl ProtocolVersion {
+    /// TLS1.2 for TLS1.0 and TLS1.1, which share its handshake messages and suites.
+    pub fn family(self) -> Self {
+        match self.is_legacy() {
+            true => Self::TLSv1_2,
+            false => self,
+        }
+    }
+
+    /// TLS1.0 and TLS1.1.
+    pub(crate) fn is_legacy(self) -> bool {
+        matches!(self, Self::TLSv1_0 | Self::TLSv1_1)
+    }
+}
+
 enum_builder! {
     /// The `CipherSuite` TLS protocol enum.  Values in this enum are taken
     /// from the various RFCs covering TLS, and are listed by IANA.

@@ -585,8 +585,14 @@ impl ServerConfig {
                 .provider
                 .cipher_suites
                 .iter()
-                .any(|cs| cs.version().version == v)
-            && protocol.supports_version(v)
+                .any(|cs| {
+                    cs.version().version == v.family()
+                        && (!v.is_legacy()
+                            || cs
+                                .tls12()
+                                .is_some_and(|s| s.usable_before_tls12()))
+                })
+            && protocol.supports_version(v.family())
     }
 
     #[cfg(feature = "std")]
@@ -1265,6 +1271,8 @@ pub struct ServerConnectionData {
     pub(super) received_resumption_data: Option<Vec<u8>>,
     pub(super) resumption_data: Vec<u8>,
     pub(super) early_data: EarlyDataState,
+    /// The version the `ClientHello` stated, which a static RSA premaster secret repeats.
+    pub(super) client_hello_version: Option<ProtocolVersion>,
 }
 
 impl ServerConnectionData {

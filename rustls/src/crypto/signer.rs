@@ -72,6 +72,17 @@ pub trait SigningKey: Debug + Send + Sync {
     /// What kind of key we have.
     fn algorithm(&self) -> SignatureAlgorithm;
 
+    /// A signer for TLS1.0 and TLS1.1, which have no signature schemes (RFC 4346 section 4.7).
+    ///
+    /// [`Signer::sign`] gets the whole signed content and hashes it as the version says: an RSA
+    /// key signs the 36 bytes `MD5(content) || SHA-1(content)` with PKCS#1 v1.5 padding and no
+    /// `DigestInfo`, an ECDSA key signs `SHA-1(content)`.
+    ///
+    /// Returns `None` when the key cannot, which fails the handshake of those versions.
+    fn legacy_signer(&self) -> Option<Box<dyn Signer>> {
+        None
+    }
+
     /// Decrypt a `PKCS#1 v1.5` ciphertext with this RSA key, for the static RSA key exchange
     /// (RFC 5246 section 7.4.7.1).
     ///

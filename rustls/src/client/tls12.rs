@@ -152,8 +152,12 @@ mod server_hello {
                         return Err(PeerMisbehaved::ResumptionOfferedWithVariedEms.into());
                     }
 
-                    let secrets =
-                        ConnectionSecrets::new_resume(self.randoms, suite, resuming.secret());
+                    let secrets = ConnectionSecrets::new_resume(
+                        self.randoms,
+                        suite,
+                        cx.common.tls12_version(),
+                        resuming.secret(),
+                    );
                     config.key_log.log(
                         "CLIENT_RANDOM",
                         &secrets.randoms.client,
@@ -324,7 +328,13 @@ impl State<ClientConnectionData> for ExpectPskServerDone {
             .using_ems
             .then(|| transcript.current_hash());
 
-        let secrets = ConnectionSecrets::from_psk(&psk.secret, ems_seed, st.randoms, st.suite);
+        let secrets = ConnectionSecrets::from_psk(
+            &psk.secret,
+            ems_seed,
+            st.randoms,
+            st.suite,
+            cx.common.tls12_version(),
+        );
         emit_ccs(cx.common);
         st.config.key_log.log(
             "CLIENT_RANDOM",
@@ -639,7 +649,7 @@ impl State<ClientConnectionData> for ExpectServerKx<'_> {
         self.transcript.add_message(&m);
 
         let kx = opaque_kx
-            .unwrap_given_kxa(self.suite.kx)
+            .unwrap_given_kxa(self.suite.kx, cx.common.tls12_version().is_legacy())
             .ok_or_else(|| {
                 cx.common.send_fatal_alert(
                     AlertDescription::DecodeError,
@@ -745,13 +755,17 @@ fn emit_certverify(
     signer: &dyn Signer,
     common: &mut CommonState,
 ) -> Result<(), Error> {
+    let legacy = common.tls12_version().is_legacy();
     let message = transcript
         .take_handshake_buf()
         .ok_or_else(|| Error::General("Expected transcript".to_owned()))?;
 
     let scheme = signer.scheme();
     let sig = signer.sign(&message)?;
-    let body = DigitallySignedStruct::new(scheme, sig);
+    let body = match legacy {
+        true => DigitallySignedStruct::new_legacy(sig),
+        false => DigitallySignedStruct::new(scheme, sig),
+    };
 
     let m = Message {
         version: ProtocolVersion::TLSv1_2,
@@ -919,7 +933,7 @@ struct ExpectCertificateRequest<'a> {
 impl State<ClientConnectionData> for ExpectCertificateRequest<'_> {
     fn handle<'m>(
         mut self: Box<Self>,
-        _cx: &mut ClientContext<'_>,
+        cx: &mut ClientContext<'_>,
         m: Message<'m>,
     ) -> hs::NextStateOrError<'m>
     where
@@ -958,6 +972,7 @@ impl State<ClientConnectionData> for ExpectCertificateRequest<'_> {
             &signature_schemes,
             NO_CONTEXT,
             no_compression,
+            cx.common.tls12_version().is_legacy(),
         );
 
         Ok(Box::new(ExpectServerDone {
@@ -1091,11 +1106,17 @@ impl State<ClientConnectionData> for ExpectServerDone<'_> {
         } else {
             // Check the signature is compatible with the ciphersuite.
             let sig = &st.server_kx.kx_sig;
-            let Some(sig_alg) = sig.scheme.algorithm() else {
-                return Err(cx.common.send_fatal_alert(
-                    AlertDescription::IllegalParameter,
-                    PeerMisbehaved::SignedKxWithWrongAlgorithm,
-                ));
+            let sig_alg = sig.scheme.algorithm();
+            // TLS1.0 and TLS1.1 name no scheme: the verifier checks the certificate key itself.
+            let sig_alg = match (sig.is_legacy(), sig_alg) {
+                (true, _) => None,
+                (false, Some(alg)) => Some(alg),
+                (false, None) => {
+                    return Err(cx.common.send_fatal_alert(
+                        AlertDescription::IllegalParameter,
+                        PeerMisbehaved::SignedKxWithWrongAlgorithm,
+                    ));
+                }
             };
 
             let mut message = Vec::new();
@@ -1103,7 +1124,9 @@ impl State<ClientConnectionData> for ExpectServerDone<'_> {
             message.extend_from_slice(&st.randoms.server);
             message.extend_from_slice(&st.server_kx.kx_params);
 
-            if !SupportedCipherSuite::from(suite).usable_for_signature_algorithm(sig_alg) {
+            if sig_alg.is_some_and(|alg| {
+                !SupportedCipherSuite::from(suite).usable_for_signature_algorithm(alg)
+            }) {
                 warn!(
                     "peer signed kx with wrong algorithm (got {:?} expect {:?})",
                     sig.scheme.algorithm(),
@@ -1145,7 +1168,7 @@ impl State<ClientConnectionData> for ExpectServerDone<'_> {
                 ));
             };
             let mut premaster = zeroize::Zeroizing::new([0u8; 48]);
-            premaster[..2].copy_from_slice(&[0x03, 0x03]);
+            premaster[..2].copy_from_slice(&u16::from(cx.data.hello_version).to_be_bytes());
             st.config
                 .provider
                 .secure_random
@@ -1169,7 +1192,13 @@ impl State<ClientConnectionData> for ExpectServerDone<'_> {
             }
 
             // 4d.
-            ConnectionSecrets::from_premaster(&premaster[..], ems_seed, st.randoms, suite)
+            ConnectionSecrets::from_premaster(
+                &premaster[..],
+                ems_seed,
+                st.randoms,
+                suite,
+                cx.common.tls12_version(),
+            )
         } else {
             // 4a.
             let kx_params = tls12::decode_kx_params::<ServerKeyExchangeParams>(
@@ -1247,6 +1276,7 @@ impl State<ClientConnectionData> for ExpectServerDone<'_> {
                 ems_seed,
                 st.randoms,
                 suite,
+                cx.common.tls12_version(),
             )
             .map_err(|err| {
                 cx.common

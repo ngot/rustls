@@ -3,7 +3,7 @@ use core::fmt;
 use crate::common_state::Protocol;
 use crate::crypto::cipher::{AeadKey, Iv};
 use crate::crypto::{self, KeyExchangeAlgorithm};
-use crate::enums::{CipherSuite, SignatureAlgorithm, SignatureScheme};
+use crate::enums::{CipherSuite, ProtocolVersion, SignatureAlgorithm, SignatureScheme};
 use crate::msgs::handshake::ALL_KEY_EXCHANGE_ALGORITHMS;
 #[cfg(feature = "tls12")]
 use crate::tls12::Tls12CipherSuite;
@@ -92,6 +92,26 @@ impl SupportedCipherSuite {
     }
 
     /// Return the inner `Tls13CipherSuite` for this suite, if it is a TLS1.3 suite.
+    /// The handshake hash of `version`: this suite's, or MD5 with SHA-1 before TLS1.2.
+    pub(crate) fn hash_provider_for(
+        &self,
+        version: ProtocolVersion,
+    ) -> &'static dyn crypto::hash::Hash {
+        match version.is_legacy() {
+            true => &crate::legacy::MD5_SHA1,
+            false => self.hash_provider(),
+        }
+    }
+
+    /// Return the inner `Tls12CipherSuite` for a TLS1.2 suite.
+    #[cfg(feature = "tls12")]
+    pub const fn tls12(&self) -> Option<&'static Tls12CipherSuite> {
+        match self {
+            Self::Tls12(inner) => Some(inner),
+            Self::Tls13(_) => None,
+        }
+    }
+
     pub const fn tls13(&self) -> Option<&'static Tls13CipherSuite> {
         match self {
             #[cfg(feature = "tls12")]

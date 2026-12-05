@@ -330,6 +330,8 @@ pub struct DigitallySignedStruct {
     /// The [`SignatureScheme`] used to produce the signature.
     pub scheme: SignatureScheme,
     sig: PayloadU16,
+    /// TLS1.0 and TLS1.1 send no scheme (RFC 4346 section 7.4.3): the key type fixes the hashes.
+    legacy: bool,
 }
 
 impl DigitallySignedStruct {
@@ -337,7 +339,30 @@ impl DigitallySignedStruct {
         Self {
             scheme,
             sig: PayloadU16::new(sig),
+            legacy: false,
         }
+    }
+
+    /// A signature of TLS1.0 or TLS1.1, which carries no scheme on the wire.
+    pub(crate) fn new_legacy(sig: Vec<u8>) -> Self {
+        Self {
+            scheme: SignatureScheme::Unknown(0),
+            sig: PayloadU16::new(sig),
+            legacy: true,
+        }
+    }
+
+    pub(crate) fn read_legacy(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
+        Ok(Self {
+            scheme: SignatureScheme::Unknown(0),
+            sig: PayloadU16::read(r)?,
+            legacy: true,
+        })
+    }
+
+    /// Whether this is a TLS1.0 or TLS1.1 signature, which has no scheme.
+    pub fn is_legacy(&self) -> bool {
+        self.legacy
     }
 
     /// Get the signature.
@@ -348,7 +373,9 @@ impl DigitallySignedStruct {
 
 impl Codec<'_> for DigitallySignedStruct {
     fn encode(&self, bytes: &mut Vec<u8>) {
-        self.scheme.encode(bytes);
+        if !self.legacy {
+            self.scheme.encode(bytes);
+        }
         self.sig.encode(bytes);
     }
 
@@ -356,7 +383,11 @@ impl Codec<'_> for DigitallySignedStruct {
         let scheme = SignatureScheme::read(r)?;
         let sig = PayloadU16::read(r)?;
 
-        Ok(Self { scheme, sig })
+        Ok(Self {
+            scheme,
+            sig,
+            legacy: false,
+        })
     }
 }
 

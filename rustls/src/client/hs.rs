@@ -255,8 +255,24 @@ fn emit_client_hello_for_retry(
     let supported_versions = SupportedProtocolVersions {
         tls12: config.supports_version(ProtocolVersion::TLSv1_2, cx.common.protocol)
             && !forbids_tls12,
+        tls11: config.supports_version(ProtocolVersion::TLSv1_1, cx.common.protocol)
+            && !forbids_tls12,
+        tls10: config.supports_version(ProtocolVersion::TLSv1_0, cx.common.protocol)
+            && !forbids_tls12,
         tls13: config.supports_version(ProtocolVersion::TLSv1_3, cx.common.protocol),
     };
+    // The version a ClientHello states is the highest of the TLS1.2 family it offers
+    // (RFC 5246 appendix E); TLS1.3 clients keep 1.2 and use the extension.
+    let hello_version = [
+        (supported_versions.tls12, ProtocolVersion::TLSv1_2),
+        (supported_versions.tls11, ProtocolVersion::TLSv1_1),
+        (supported_versions.tls10, ProtocolVersion::TLSv1_0),
+    ]
+    .into_iter()
+    .find_map(|(on, v)| on.then_some(v))
+    .unwrap_or(ProtocolVersion::TLSv1_2);
+    let legacy_only = !supported_versions.tls13;
+    cx.data.hello_version = hello_version;
 
     // should be unreachable thanks to config builder
     assert!(supported_versions.any(|_| true));
@@ -268,11 +284,12 @@ fn emit_client_hello_for_retry(
                 .provider
                 .kx_groups
                 .iter()
-                .filter(|skxg| supported_versions.any(|v| skxg.usable_for_version(v)))
+                .filter(|skxg| supported_versions.any(|v| skxg.usable_for_version(v.family())))
                 .map(|skxg| skxg.name())
                 .collect(),
         ),
-        supported_versions: Some(supported_versions),
+        // A client without TLS1.3 states its version in the hello alone.
+        supported_versions: (!legacy_only).then_some(supported_versions),
         signature_schemes: Some(
             config
                 .verifier
@@ -446,13 +463,13 @@ fn emit_client_hello_for_retry(
         })
         .collect();
 
-    if supported_versions.tls12 {
+    if supported_versions.tls12 || supported_versions.tls11 || supported_versions.tls10 {
         // We don't do renegotiation at all, in fact.
         cipher_suites.push(CipherSuite::TLS_EMPTY_RENEGOTIATION_INFO_SCSV);
     }
 
     let mut chp_payload = ClientHelloPayload {
-        client_version: ProtocolVersion::TLSv1_2,
+        client_version: hello_version,
         random: input.random,
         session_id: input.session_id,
         cipher_suites,
@@ -764,7 +781,9 @@ impl State<ClientConnectionData> for ExpectServerHello {
 
         let version = match server_version {
             TLSv1_3 if tls13_supported => TLSv1_3,
-            TLSv1_2 if config.supports_version(TLSv1_2, cx.common.protocol) => {
+            v @ (TLSv1_2 | ProtocolVersion::TLSv1_1 | ProtocolVersion::TLSv1_0)
+                if config.supports_version(v, cx.common.protocol) =>
+            {
                 if cx.data.early_data.is_enabled() && cx.common.early_traffic {
                     // The client must fail with a dedicated error code if the server
                     // responds with TLS 1.2 when offering 0-RTT.
@@ -780,11 +799,13 @@ impl State<ClientConnectionData> for ExpectServerHello {
                     });
                 }
 
-                TLSv1_2
+                v
             }
             _ => {
                 let reason = match server_version {
-                    TLSv1_2 | TLSv1_3 => PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
+                    TLSv1_2 | TLSv1_3 | ProtocolVersion::TLSv1_1 | ProtocolVersion::TLSv1_0 => {
+                        PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig
+                    }
                     _ => PeerIncompatible::ServerDoesNotSupportTls12Or13,
                 };
                 return Err(cx
@@ -815,6 +836,7 @@ impl State<ClientConnectionData> for ExpectServerHello {
         }
 
         cx.common.negotiated_version = Some(version);
+        cx.common.record_layer.wire_version = version.is_legacy().then_some(version);
 
         // Extract ALPN protocol
         if !cx.common.is_tls13() {
@@ -853,7 +875,12 @@ impl State<ClientConnectionData> for ExpectServerHello {
             ));
         };
 
-        if version != suite.version().version {
+        if version.family() != suite.version().version
+            || (version.is_legacy()
+                && !suite
+                    .tls12()
+                    .is_some_and(|s| s.usable_before_tls12()))
+        {
             return Err({
                 cx.common.send_fatal_alert(
                     AlertDescription::IllegalParameter,
@@ -881,7 +908,7 @@ impl State<ClientConnectionData> for ExpectServerHello {
         // Start our handshake hash, and input the server-hello.
         let mut transcript = self
             .transcript_buffer
-            .start_hash(suite.hash_provider());
+            .start_hash(suite.hash_provider_for(version));
         transcript.add_message(&m);
 
         let randoms = ConnectionRandoms::new(self.input.random, server_hello.random);

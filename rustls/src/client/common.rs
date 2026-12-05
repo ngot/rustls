@@ -96,6 +96,7 @@ impl ClientAuthDetails {
         sigschemes: &[SignatureScheme],
         auth_context_tls13: Option<Vec<u8>>,
         compressor: Option<&'static dyn compress::CertCompressor>,
+        legacy: bool,
     ) -> Self {
         let acceptable_issuers = canames
             .unwrap_or_default()
@@ -104,7 +105,11 @@ impl ClientAuthDetails {
             .collect::<Vec<&[u8]>>();
 
         if let Some(certkey) = resolver.resolve(&acceptable_issuers, sigschemes) {
-            if let Some(signer) = certkey.key.choose_scheme(sigschemes) {
+            let signer = match legacy {
+                true => certkey.key.legacy_signer(),
+                false => certkey.key.choose_scheme(sigschemes),
+            };
+            if let Some(signer) = signer {
                 debug!("Attempting client auth");
                 return Self::Verify {
                     certkey,

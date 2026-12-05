@@ -210,7 +210,14 @@ impl<S: ConfigSide> ConfigBuilder<S, WantsVersions> {
     ) -> Result<ConfigBuilder<S, WantsVerifier>, Error> {
         let mut any_usable_suite = false;
         for suite in &self.provider.cipher_suites {
-            if versions.contains(&suite.version()) {
+            if versions.contains(&suite.version())
+                || suite.tls12().is_some_and(|s| {
+                    s.usable_before_tls12()
+                        && versions
+                            .iter()
+                            .any(|v| v.version.is_legacy())
+                })
+            {
                 any_usable_suite = true;
                 break;
             }

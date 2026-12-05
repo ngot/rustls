@@ -167,7 +167,14 @@ mod client_hello {
                 })
                 .and_then(|x| persist::ServerSessionValue::read_bytes(&x).ok())
                 .filter(|resumedata| {
-                    hs::can_resume(self.suite.into(), &cx.data.sni, self.using_ems, resumedata)
+                    // A session resumes only in the version that made it.
+                    resumedata.version == cx.common.tls12_version()
+                        && hs::can_resume(
+                            self.suite.into(),
+                            &cx.data.sni,
+                            self.using_ems,
+                            resumedata,
+                        )
                 });
 
             if let Some(data) = resume_data {
@@ -179,7 +186,10 @@ mod client_hello {
                 .suite
                 .resolve_sig_schemes(&sigschemes_ext);
 
-            if sigschemes.is_empty() && !self.suite.is_rsa_kx() {
+            if sigschemes.is_empty()
+                && !self.suite.is_rsa_kx()
+                && !cx.common.tls12_version().is_legacy()
+            {
                 return Err(cx.common.send_fatal_alert(
                     AlertDescription::HandshakeFailure,
                     PeerIncompatible::NoSignatureSchemesInCommon,
@@ -232,9 +242,14 @@ mod client_hello {
                     selected_kxg,
                     server_key.get_key(),
                     &self.randoms,
+                    cx.common.tls12_version().is_legacy(),
                 )?)
             };
-            let doing_client_auth = emit_certificate_req(&mut flight, &self.config)?;
+            let doing_client_auth = emit_certificate_req(
+                &mut flight,
+                &self.config,
+                cx.common.tls12_version().is_legacy(),
+            )?;
             emit_server_hello_done(&mut flight);
 
             flight.finish(cx.common);
@@ -348,6 +363,7 @@ mod client_hello {
             let secrets = ConnectionSecrets::new_resume(
                 self.randoms,
                 self.suite,
+                cx.common.tls12_version(),
                 &resumedata.master_secret.0,
             );
             self.config.key_log.log(
@@ -412,7 +428,7 @@ mod client_hello {
         }
 
         let sh = HandshakeMessagePayload(HandshakePayload::ServerHello(ServerHelloPayload {
-            legacy_version: ProtocolVersion::TLSv1_2,
+            legacy_version: cx.common.tls12_version(),
             random: Random::from(randoms.server),
             session_id,
             cipher_suite: suite.common.suite,
@@ -446,6 +462,7 @@ mod client_hello {
         selected_group: &'static dyn SupportedKxGroup,
         signing_key: &dyn sign::SigningKey,
         randoms: &ConnectionRandoms,
+        legacy: bool,
     ) -> Result<Box<dyn ActiveKeyExchange>, Error> {
         let kx = selected_group.start()?;
         let kx_params = ServerKeyExchangeParams::new(&*kx);
@@ -455,15 +472,20 @@ mod client_hello {
         msg.extend(randoms.server);
         kx_params.encode(&mut msg);
 
-        let signer = signing_key
-            .choose_scheme(&sigschemes)
-            .ok_or_else(|| Error::General("incompatible signing key".to_string()))?;
+        let signer = match legacy {
+            true => signing_key.legacy_signer(),
+            false => signing_key.choose_scheme(&sigschemes),
+        }
+        .ok_or_else(|| Error::General("incompatible signing key".to_string()))?;
         let sigscheme = signer.scheme();
         let sig = signer.sign(&msg)?;
 
         let skx = ServerKeyExchangePayload::from(ServerKeyExchange {
             params: kx_params,
-            dss: DigitallySignedStruct::new(sigscheme, sig),
+            dss: match legacy {
+                true => DigitallySignedStruct::new_legacy(sig),
+                false => DigitallySignedStruct::new(sigscheme, sig),
+            },
         });
 
         flight.add(HandshakeMessagePayload(
@@ -475,6 +497,7 @@ mod client_hello {
     fn emit_certificate_req(
         flight: &mut HandshakeFlightTls12<'_>,
         config: &ServerConfig,
+        legacy: bool,
     ) -> Result<bool, Error> {
         let client_auth = &config.verifier;
 
@@ -495,8 +518,12 @@ mod client_hello {
                 ClientCertificateType::RSASign,
                 ClientCertificateType::ECDSASign,
             ],
-            sigschemes: verify_schemes,
+            sigschemes: match legacy {
+                true => Vec::new(),
+                false => verify_schemes,
+            },
             canames: names,
+            legacy,
         };
 
         let creq = HandshakeMessagePayload(HandshakePayload::CertificateRequest(cr));
@@ -659,7 +686,13 @@ impl State<ServerConnectionData> for ExpectPskClientKx {
                 )
             })?;
 
-        let secrets = ConnectionSecrets::from_psk(&psk, ems_seed, self.randoms, self.suite);
+        let secrets = ConnectionSecrets::from_psk(
+            &psk,
+            ems_seed,
+            self.randoms,
+            self.suite,
+            cx.common.tls12_version(),
+        );
         self.config.key_log.log(
             "CLIENT_RANDOM",
             &secrets.randoms.client,
@@ -730,6 +763,7 @@ impl State<ServerConnectionData> for ExpectClientKx<'_> {
                     ems_seed,
                     self.randoms,
                     self.suite,
+                    cx.common.tls12_version(),
                 )
                 .map_err(|err| {
                     cx.common
@@ -758,7 +792,13 @@ impl State<ServerConnectionData> for ExpectClientKx<'_> {
                     .secure_random
                     .fill(&mut premaster[..])?;
                 if let Ok(plain) = key.rsa_decrypt(&encrypted.0) {
-                    let good = plain.len() == 48 && plain[..2] == [0x03, 0x03];
+                    let good = plain.len() == 48
+                        && plain[..2]
+                            == cx
+                                .data
+                                .client_hello_version
+                                .map_or(0x0303, u16::from)
+                                .to_be_bytes();
                     if good {
                         premaster.copy_from_slice(&plain);
                     }
@@ -768,6 +808,7 @@ impl State<ServerConnectionData> for ExpectClientKx<'_> {
                     ems_seed,
                     self.randoms,
                     self.suite,
+                    cx.common.tls12_version(),
                 )
             }
         };
@@ -961,7 +1002,7 @@ fn get_server_connection_value_tls12(
     cx: &ServerContext<'_>,
     time_now: UnixTime,
 ) -> persist::ServerSessionValue {
-    let version = ProtocolVersion::TLSv1_2;
+    let version = cx.common.tls12_version();
 
     let mut v = persist::ServerSessionValue::new(
         cx.data.sni.as_ref(),
