@@ -1021,6 +1021,21 @@ impl<Data> ConnectionCore<Data> {
                     Err(err) => return Err(self.handle_deframe_error(err, state)),
                 };
 
+                // Once TLS1.0 or TLS1.1 is negotiated every record carries that version (as OpenSSL
+                // checks), so an alert the peer sent in a TLS1.2 record is a version mismatch.
+                if let Some(wire) = self
+                    .common_state
+                    .record_layer
+                    .wire_version
+                {
+                    if message.version != wire {
+                        return Err(self.handle_deframe_error(
+                            Error::InvalidMessage(InvalidMessage::UnknownProtocolVersion),
+                            state,
+                        ));
+                    }
+                }
+
                 let allowed_plaintext = match message.typ {
                     // CCS messages are always plaintext.
                     ContentType::ChangeCipherSpec => true,
