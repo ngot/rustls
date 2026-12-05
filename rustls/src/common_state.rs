@@ -83,15 +83,47 @@ pub struct CommonState {
 
 /// Handshake progress counters, shared with a caller through
 /// [`CommonState::set_handshake_events`]. Each only grows.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct HandshakeEvents {
     /// Renegotiations started, by either side.
     pub started: core::sync::atomic::AtomicU32,
     /// Handshakes completed: the first, then each renegotiation.
     pub done: core::sync::atomic::AtomicU32,
+    /// Called with the running count when a server starts a renegotiation the client asked for;
+    /// returning false ends the connection with an error and no alert, as OpenSSL users do after a
+    /// renegotiation flood.
+    #[allow(clippy::type_complexity)]
+    pub guard: Option<crate::sync::Arc<dyn Fn(u32) -> bool + Send + Sync>>,
+}
+
+impl core::fmt::Debug for HandshakeEvents {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HandshakeEvents")
+            .field("started", &self.started)
+            .field("done", &self.done)
+            .finish()
+    }
 }
 
 impl HandshakeEvents {
+    /// Counters that refuse a client's renegotiation once `guard` says no.
+    pub fn with_guard(guard: impl Fn(u32) -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            guard: Some(crate::sync::Arc::new(guard)),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the renegotiation just counted may go on.
+    pub(crate) fn allows(&self) -> bool {
+        let started = self
+            .started
+            .load(core::sync::atomic::Ordering::Acquire);
+        self.guard
+            .as_ref()
+            .is_none_or(|guard| guard(started))
+    }
+
     pub(crate) fn start(&self) {
         self.started
             .fetch_add(1, core::sync::atomic::Ordering::Release);
