@@ -9864,3 +9864,48 @@ fn tls12_psk_with_an_unknown_identity_is_an_unknown_psk_identity_alert() {
         Error::AlertReceived(AlertDescription::UnknownPSKIdentity)
     );
 }
+
+/// A client answers a server's HelloRequest with a ClientHello in the connection's record version.
+///
+/// OpenSSL refuses the 0x0301 of an initial ClientHello once the connection is established, and
+/// ends it with a `protocol_version` alert.
+#[cfg(feature = "tls12")]
+#[test]
+fn client_hello_request_answer_uses_the_negotiated_record_version() {
+    let provider = provider::default_provider();
+    let mut client_config =
+        make_client_config_with_versions(KeyType::Rsa2048, &[&rustls::version::TLS12], &provider);
+    client_config.allow_renegotiation = true;
+    let mut server_config = make_server_config(KeyType::Rsa2048, &provider);
+    server_config.allow_renegotiation = true;
+
+    let (mut client, mut server) = make_pair_for_configs(client_config, server_config);
+    do_handshake(&mut client, &mut server);
+    assert_eq!(client.handshake_count(), 1);
+
+    server
+        .request_renegotiation(None)
+        .unwrap();
+    transfer(&mut server, &mut client);
+    client.process_new_packets().unwrap();
+
+    let mut first = Vec::new();
+    client.write_tls(&mut first).unwrap();
+
+    // A handshake record, with the version of the TLS 1.2 connection.
+    assert_eq!(first[0], 22);
+    assert_eq!(first[1..3], [3, 3]);
+
+    // The renegotiation completes over the same connection.
+    server
+        .read_tls(&mut &first[..])
+        .unwrap();
+    server.process_new_packets().unwrap();
+    for _ in 0..4 {
+        transfer(&mut server, &mut client);
+        client.process_new_packets().unwrap();
+        transfer(&mut client, &mut server);
+        server.process_new_packets().unwrap();
+    }
+    assert_eq!(client.handshake_count(), 2);
+}
