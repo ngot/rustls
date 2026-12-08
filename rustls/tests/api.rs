@@ -9909,3 +9909,47 @@ fn client_hello_request_answer_uses_the_negotiated_record_version() {
     }
     assert_eq!(client.handshake_count(), 2);
 }
+
+/// A connection that resumed a session renegotiates with the same record version.
+#[cfg(feature = "tls12")]
+#[test]
+fn client_hello_request_answer_after_resumption_uses_the_negotiated_record_version() {
+    let provider = provider::default_provider();
+    let mut client_config =
+        make_client_config_with_versions(KeyType::Rsa2048, &[&rustls::version::TLS12], &provider);
+    client_config.allow_renegotiation = true;
+    let mut server_config = make_server_config(KeyType::Rsa2048, &provider);
+    server_config.allow_renegotiation = true;
+    let (client_config, server_config) = (Arc::new(client_config), Arc::new(server_config));
+
+    let (mut client, mut server) = make_pair_for_arc_configs(&client_config, &server_config);
+    do_handshake(&mut client, &mut server);
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+
+    let (mut client, mut server) = make_pair_for_arc_configs(&client_config, &server_config);
+    do_handshake(&mut client, &mut server);
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Resumed));
+
+    server
+        .request_renegotiation(None)
+        .unwrap();
+    transfer(&mut server, &mut client);
+    client.process_new_packets().unwrap();
+
+    let mut hello = Vec::new();
+    client.write_tls(&mut hello).unwrap();
+    assert_eq!(hello[0], 22);
+    assert_eq!(hello[1..3], [3, 3]);
+
+    server
+        .read_tls(&mut &hello[..])
+        .unwrap();
+    server.process_new_packets().unwrap();
+    for _ in 0..4 {
+        transfer(&mut server, &mut client);
+        client.process_new_packets().unwrap();
+        transfer(&mut client, &mut server);
+        server.process_new_packets().unwrap();
+    }
+    assert_eq!(client.handshake_count(), 2);
+}
