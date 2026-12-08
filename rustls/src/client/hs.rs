@@ -625,6 +625,13 @@ fn emit_client_hello_for_retry(
         _ => None,
     };
 
+    // A renegotiation's ClientHello travels in the connection's own record version, as OpenSSL
+    // requires: the 0x0301 of an initial ClientHello is rejected as a wrong version number.
+    let renegotiating_version = cx
+        .common
+        .is_renegotiating()
+        .then(|| cx.common.negotiated_version)
+        .flatten();
     let ch = Message {
         version: match retryreq {
             // <https://datatracker.ietf.org/doc/html/rfc8446#section-5.1>:
@@ -636,7 +643,7 @@ fn emit_client_hello_for_retry(
             // 0x0301 for compatibility purposes"
             //
             // (retryreq == None means we're in the "initial ClientHello" case)
-            None => ProtocolVersion::TLSv1_0,
+            None => renegotiating_version.unwrap_or(ProtocolVersion::TLSv1_0),
         },
         payload: MessagePayload::handshake(chp),
     };

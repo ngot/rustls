@@ -246,3 +246,34 @@ fn a_record_with_another_version_is_refused() {
     s.read_tls(&mut &record[..]).unwrap();
     assert!(s.process_new_packets().is_err());
 }
+
+/// The ClientHello that answers a HelloRequest travels in the negotiated version's record version.
+#[test]
+fn a_renegotiation_hello_uses_the_negotiated_record_version() {
+    for (version, record) in [(&TLS11, [3, 2]), (&TLS10, [3, 1])] {
+        let (mut client, mut server) = configs(&[version], &[&TLS12, &TLS11, &TLS10]);
+        client.allow_renegotiation = true;
+        server.allow_renegotiation = true;
+        let (mut c, mut s) = make_pair_for_configs(client, server);
+        do_handshake(&mut c, &mut s);
+
+        s.request_renegotiation(None).unwrap();
+        transfer(&mut s, &mut c);
+        c.process_new_packets().unwrap();
+
+        let mut hello = Vec::new();
+        c.write_tls(&mut hello).unwrap();
+        assert_eq!(hello[0], 22);
+        assert_eq!(hello[1..3], record);
+
+        s.read_tls(&mut &hello[..]).unwrap();
+        s.process_new_packets().unwrap();
+        for _ in 0..4 {
+            transfer(&mut s, &mut c);
+            c.process_new_packets().unwrap();
+            transfer(&mut c, &mut s);
+            s.process_new_packets().unwrap();
+        }
+        assert_eq!(c.handshake_count(), 2);
+    }
+}
