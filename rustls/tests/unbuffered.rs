@@ -916,7 +916,9 @@ fn tls13_packed_handshake() {
     confirm_transmit_tls_data(client.process_tls_records(&mut []));
 
     let mut first_flight = include_bytes!("data/bug2040-message-1.bin").to_vec();
-    let (_ccs, discard) = encode_tls_data(client.process_tls_records(&mut first_flight[..]));
+    // The compatibility CCS waits for the final flight, so the ServerHello is only consumed.
+    let UnbufferedStatus { discard, state } = client.process_tls_records(&mut first_flight[..]);
+    assert!(matches!(state, Ok(ConnectionState::BlockedHandshake)));
     assert_eq!(discard, first_flight.len());
 
     let mut second_flight = include_bytes!("data/bug2040-message-2.bin").to_vec();
@@ -1852,8 +1854,9 @@ const TLS13_CLIENT_TRANSCRIPT: &[&str] = &[
     "EncodeTlsData",
     "TransmitTlsData",
     "BlockedHandshake",
+    "BlockedHandshake",
+    "BlockedHandshake",
     "EncodeTlsData",
-    "TransmitTlsData",
     "EncodeTlsData",
     "TransmitTlsData",
     "WriteTraffic",
@@ -1867,6 +1870,7 @@ const TLS13_SERVER_TRANSCRIPT: &[&str] = &[
     "EncodeTlsData",
     "TransmitTlsData",
     "BlockedHandshake",
+    "BlockedHandshake",
     "EncodeTlsData",
     "TransmitTlsData",
     "WriteTraffic",
@@ -1876,13 +1880,14 @@ const TLS13_CLIENT_TRANSCRIPT_FRAGMENTED: &[&str] = &[
     "EncodeTlsData",
     "TransmitTlsData",
     "BlockedHandshake",
+    "BlockedHandshake",
+    "BlockedHandshake",
+    "BlockedHandshake",
+    "BlockedHandshake",
+    "BlockedHandshake",
+    "BlockedHandshake",
+    "BlockedHandshake",
     "EncodeTlsData",
-    "TransmitTlsData",
-    "BlockedHandshake",
-    "BlockedHandshake",
-    "BlockedHandshake",
-    "BlockedHandshake",
-    "BlockedHandshake",
     "EncodeTlsData",
     "TransmitTlsData",
     "WriteTraffic",
@@ -1900,6 +1905,7 @@ const TLS13_SERVER_TRANSCRIPT_FRAGMENTED: &[&str] = &[
     "EncodeTlsData",
     "EncodeTlsData",
     "TransmitTlsData",
+    "BlockedHandshake",
     "BlockedHandshake",
     "EncodeTlsData",
     "TransmitTlsData",

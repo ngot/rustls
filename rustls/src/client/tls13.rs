@@ -230,7 +230,10 @@ pub(super) fn handle_server_hello(
         cx.common,
     );
 
-    emit_fake_ccs(&mut sent_tls13_fake_ccs, cx.common);
+    // The compatibility CCS goes out with the client's final flight, as OpenSSL sends it, so the
+    // flight leaves in one write: a CCS sent now is a small segment that Nagle's algorithm holds
+    // the Finished behind until the peer's delayed ACK.
+    defer_fake_ccs(&mut sent_tls13_fake_ccs, cx.common);
 
     Ok(Box::new(ExpectEncryptedExtensions {
         config,
@@ -429,6 +432,24 @@ pub(super) fn derive_early_traffic_secret(
     // Now the client can send encrypted early data
     cx.common.early_traffic = true;
     trace!("Starting early data traffic");
+}
+
+/// Queues the middlebox-compatibility CCS for the final flight instead of sending it now.
+fn defer_fake_ccs(sent_tls13_fake_ccs: &mut bool, common: &mut CommonState) {
+    if common.is_quic() || core::mem::replace(sent_tls13_fake_ccs, true) {
+        return;
+    }
+
+    common.deferred_fake_ccs = true;
+}
+
+/// Sends the CCS that `defer_fake_ccs` kept back, ahead of the encrypted final flight.
+fn emit_deferred_fake_ccs(common: &mut CommonState) {
+    if core::mem::take(&mut common.deferred_fake_ccs) {
+        let mut sent = false;
+
+        emit_fake_ccs(&mut sent, common);
+    }
 }
 
 pub(super) fn emit_fake_ccs(sent_tls13_fake_ccs: &mut bool, common: &mut CommonState) {
@@ -1385,6 +1406,8 @@ impl State<ClientConnectionData> for ExpectFinished {
             st.key_schedule
                 .set_handshake_encrypter(cx.common);
         }
+
+        emit_deferred_fake_ccs(cx.common);
 
         let mut flight = HandshakeFlightTls13::new(&mut st.transcript);
 

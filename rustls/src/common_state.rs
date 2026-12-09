@@ -59,6 +59,8 @@ pub struct CommonState {
     /// Set while the client's final flight is held back (see
     /// `ClientConfig::hold_final_flight`).
     pub(crate) hold_output: bool,
+    /// A TLS 1.3 client's middlebox-compatibility CCS waits for its final flight.
+    pub(crate) deferred_fake_ccs: bool,
     queued_key_update_message: Option<Vec<u8>>,
 
     /// Protocol whose key schedule should be used. Unused for TLS < 1.3.
@@ -157,6 +159,7 @@ impl CommonState {
             received_plaintext: ChunkVecBuffer::new(Some(DEFAULT_RECEIVED_PLAINTEXT_LIMIT)),
             sendable_tls: ChunkVecBuffer::new(Some(DEFAULT_BUFFER_LIMIT)),
             hold_output: false,
+            deferred_fake_ccs: false,
             queued_key_update_message: None,
             protocol: Protocol::Tcp,
             quic: quic::Quic::default(),
