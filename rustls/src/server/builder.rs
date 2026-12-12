@@ -120,6 +120,7 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             alpn_protocols: Vec::new(),
             versions: self.state.versions,
             key_log: Arc::new(NoKeyLog {}),
+            record_log: None,
             enable_secret_extraction: false,
             max_early_data_size: 0,
             send_half_rtt_data: false,

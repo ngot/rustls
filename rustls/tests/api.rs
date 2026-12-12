@@ -10061,3 +10061,24 @@ fn record_log_sees_the_protected_handshake_messages() {
         assert_eq!(handshake(true, 11), protected);
     }
 }
+
+#[test]
+fn server_config_record_log_sees_the_first_flight() {
+    let provider = provider::default_provider();
+    let kt = KeyType::Rsa2048;
+    let client_config = make_client_config_with_versions(kt, &[&rustls::version::TLS13], &provider);
+    let log = std::sync::Arc::new(RecordLogToVec::default());
+    let mut server_config = make_server_config(kt, &provider);
+    server_config.record_log = Some(log.clone());
+    let (mut client, mut server) = make_pair_for_configs(client_config, server_config);
+    do_handshake(&mut client, &mut server);
+
+    // The EncryptedExtensions message (8) opens the flight, which is encrypted as the server
+    // connection is made.
+    let records = log.records.lock().unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|(sent, typ, bytes)| *sent && *typ == 22 && bytes.first() == Some(&8))
+    );
+}
