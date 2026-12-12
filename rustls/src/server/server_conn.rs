@@ -363,6 +363,12 @@ pub struct ServerConfig {
     /// does nothing.
     pub key_log: Arc<dyn KeyLog>,
 
+    /// Sees the records of every connection made with this config, as
+    /// [`ConnectionCommon::set_record_log`] does, from the first one:
+    /// a server's first flight is encrypted before the connection is returned.
+    /// The default is `None`.
+    pub record_log: Option<Arc<dyn crate::RecordLog>>,
+
     /// Allows traffic secrets to be extracted after the handshake,
     /// e.g. for kTLS setup.
     pub enable_secret_extraction: bool,
@@ -1130,6 +1136,10 @@ impl Accepted {
         }
 
         self.connection.enable_secret_extraction = config.enable_secret_extraction;
+        if let Some(log) = &config.record_log {
+            self.connection
+                .set_record_log(Some(log.clone()));
+        }
 
         let state = hs::ExpectClientHello::new(config, ServerExtensionsInput::default());
         let mut cx = hs::ServerContext::from(&mut self.connection);
@@ -1286,6 +1296,9 @@ impl ConnectionCore<ServerConnectionData> {
         common.set_max_fragment_size(config.max_fragment_size)?;
         common.enable_secret_extraction = config.enable_secret_extraction;
         common.fips = config.fips();
+        common
+            .record_layer
+            .set_log(config.record_log.clone());
         Ok(Self::new(
             Box::new(hs::ExpectClientHello::new(config, extra_exts)),
             ServerConnectionData::default(),
