@@ -545,6 +545,16 @@ impl<Data> ConnectionCommon<Data> {
         self.sendable_tls.set_limit(limit);
     }
 
+    /// Passes every record this connection decrypts or encrypts to `log`.
+    ///
+    /// See [`RecordLog`](crate::RecordLog).
+    pub fn set_record_log(&mut self, log: Option<alloc::sync::Arc<dyn crate::RecordLog>>) {
+        self.core
+            .common_state
+            .record_layer
+            .set_log(log);
+    }
+
     /// Sends a TLS1.3 `key_update` message to refresh a connection's keys.
     ///
     /// This call refreshes our encryption keys. Once the peer receives the message,

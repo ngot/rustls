@@ -461,6 +461,7 @@ mod key_log;
 #[cfg(feature = "std")]
 mod key_log_file;
 pub mod psk;
+mod record_log;
 /// The static RSA key exchange.
 pub mod rsa_kx;
 mod suites;
@@ -566,6 +567,7 @@ pub use crate::key_log_file::KeyLogFile;
 pub use crate::msgs::enums::NamedGroup;
 pub use crate::msgs::ffdhe_groups;
 pub use crate::msgs::handshake::DistinguishedName;
+pub use crate::record_log::RecordLog;
 #[cfg(feature = "std")]
 pub use crate::stream::{Stream, StreamOwned};
 pub use crate::suites::{
