@@ -316,6 +316,15 @@ pub struct ClientConfig {
     /// [RFC8779]: https://datatracker.ietf.org/doc/rfc8879/
     pub cert_decompressors: Vec<&'static dyn compress::CertDecompressor>,
 
+    /// The largest decompressed certificate message this peer accepts, in bytes.
+    ///
+    /// A `CompressedCertificate` declaring more is refused before it is decompressed, and the
+    /// entries inside it may total this much.  The default is 64 KiB, which limits what a peer
+    /// controls of this side's memory; OpenSSL allows 100 KB.
+    ///
+    /// This does not change the limit on a certificate message sent uncompressed.
+    pub cert_decompressed_max_size: usize,
+
     /// How to compress the client's certificate chain.
     ///
     /// If a server supports this extension, and advertises support

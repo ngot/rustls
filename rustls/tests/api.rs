@@ -9953,3 +9953,52 @@ fn client_hello_request_answer_after_resumption_uses_the_negotiated_record_versi
     }
     assert_eq!(client.handshake_count(), 2);
 }
+
+/// A server chain of about 80 KB: the end certificate repeated, which a verifier that
+/// accepts anything does not mind.
+#[cfg(feature = "zlib")]
+fn pair_with_a_large_compressed_chain(
+    max_size: Option<usize>,
+) -> (ClientConnection, ServerConnection) {
+    let kt = KeyType::Rsa2048;
+    let provider = provider::default_provider();
+    let one = kt.get_chain()[0].clone();
+    let chain = vec![one; 80_000 / kt.get_chain()[0].len() + 1];
+
+    let mut server_config = server_config_builder(&provider)
+        .with_no_client_auth()
+        .with_single_cert(chain, kt.get_key())
+        .unwrap();
+    server_config.cert_compressors = vec![rustls::compress::ZLIB_COMPRESSOR];
+
+    let mut client_config = client_config_builder(&provider)
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(MockServerVerifier::accepts_anything()))
+        .with_no_client_auth();
+    client_config.cert_decompressors = vec![rustls::compress::ZLIB_DECOMPRESSOR];
+    if let Some(max_size) = max_size {
+        client_config.cert_decompressed_max_size = max_size;
+    }
+
+    make_pair_for_configs(client_config, server_config)
+}
+
+#[cfg(feature = "zlib")]
+#[test]
+fn a_compressed_chain_over_the_default_decompressed_limit_is_refused() {
+    let (mut client, mut server) = pair_with_a_large_compressed_chain(None);
+
+    let err = do_handshake_until_error(&mut client, &mut server).unwrap_err();
+    assert_eq!(
+        err,
+        ErrorFromPeer::Client(Error::InvalidMessage(InvalidMessage::MessageTooLarge))
+    );
+}
+
+#[cfg(feature = "zlib")]
+#[test]
+fn a_compressed_chain_under_a_raised_decompressed_limit_is_accepted() {
+    let (mut client, mut server) = pair_with_a_large_compressed_chain(Some(100 * 1024));
+
+    do_handshake(&mut client, &mut server);
+}
