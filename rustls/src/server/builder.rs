@@ -131,6 +131,7 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             cert_compressors: compress::default_cert_compressors().to_vec(),
             cert_compression_cache: Arc::new(compress::CompressionCache::default()),
             cert_decompressors: compress::default_cert_decompressors().to_vec(),
+            cert_decompressed_max_size: crate::msgs::handshake::CERTIFICATE_MAX_SIZE_LIMIT,
         }
     }
 }

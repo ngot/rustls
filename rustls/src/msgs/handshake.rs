@@ -1877,6 +1877,24 @@ impl<'a> Codec<'a> for CertificatePayloadTls13<'a> {
 }
 
 impl<'a> CertificatePayloadTls13<'a> {
+    /// Reads a payload whose total size the caller already bounded, so the entry list may be as long
+    /// as `max` rather than `CERTIFICATE_MAX_SIZE_LIMIT`.
+    pub(crate) fn read_with_max(r: &mut Reader<'a>, max: usize) -> Result<Self, InvalidMessage> {
+        let context = PayloadU8::read(r)?;
+        let len = codec::u24::read(r)?.0 as usize;
+        if len > max {
+            return Err(InvalidMessage::CertificatePayloadTooLarge);
+        }
+
+        let mut sub = r.sub(len)?;
+        let mut entries = Vec::new();
+        while sub.any_left() {
+            entries.push(CertificateEntry::read(&mut sub)?);
+        }
+
+        Ok(Self { context, entries })
+    }
+
     pub(crate) fn new(
         certs: impl Iterator<Item = &'a CertificateDer<'a>>,
         ocsp_response: Option<&'a [u8]>,
