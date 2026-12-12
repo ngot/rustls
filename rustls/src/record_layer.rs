@@ -41,6 +41,9 @@ pub(crate) struct RecordLayer {
 
     // TLS1.0 and TLS1.1 put their own version in every record header, and the MAC covers it.
     pub(crate) wire_version: Option<ProtocolVersion>,
+
+    /// Sees every record after decryption and before encryption.
+    log: Option<alloc::sync::Arc<dyn crate::RecordLog>>,
 }
 
 impl RecordLayer {
@@ -59,7 +62,12 @@ impl RecordLayer {
             pending_decrypter: None,
             trial_decryption_len: None,
             wire_version: None,
+            log: None,
         }
+    }
+
+    pub(crate) fn set_log(&mut self, log: Option<alloc::sync::Arc<dyn crate::RecordLog>>) {
+        self.log = log;
     }
 
     /// Decrypt a TLS message.
@@ -94,6 +102,9 @@ impl RecordLayer {
             .decrypt(encr, self.read_seq)
         {
             Ok(plaintext) => {
+                if let Some(log) = &self.log {
+                    log.record(false, plaintext.typ, plaintext.payload);
+                }
                 self.read_seq += 1;
                 if !self.has_decrypted {
                     self.has_decrypted = true;
@@ -123,6 +134,9 @@ impl RecordLayer {
         assert!(self.next_pre_encrypt_action() != PreEncryptAction::Refuse);
         let seq = self.write_seq;
         self.write_seq += 1;
+        if let Some(log) = &self.log {
+            log.record(true, plain.typ, &plain.payload.to_vec());
+        }
         let plain = OutboundPlainMessage {
             version: self
                 .wire_version

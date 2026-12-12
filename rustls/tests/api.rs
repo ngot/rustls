@@ -10002,3 +10002,62 @@ fn a_compressed_chain_under_a_raised_decompressed_limit_is_accepted() {
 
     do_handshake(&mut client, &mut server);
 }
+
+#[derive(Debug, Default)]
+struct RecordLogToVec {
+    records: Mutex<Vec<(bool, u8, Vec<u8>)>>,
+}
+
+impl rustls::RecordLog for RecordLogToVec {
+    fn record(&self, sent: bool, typ: rustls::ContentType, payload: &[u8]) {
+        self.records
+            .lock()
+            .unwrap()
+            .push((sent, u8::from(typ), payload.to_vec()));
+    }
+}
+
+#[test]
+fn record_log_sees_the_protected_handshake_messages() {
+    let provider = provider::default_provider();
+    for (version, protected) in [
+        (&rustls::version::TLS13, true),
+        (&rustls::version::TLS12, false),
+    ] {
+        let kt = KeyType::Rsa2048;
+        let client_config = make_client_config_with_versions(kt, &[version], &provider);
+        let (mut client, mut server) =
+            make_pair_for_configs(client_config, make_server_config(kt, &provider));
+        let log = std::sync::Arc::new(RecordLogToVec::default());
+        server.set_record_log(Some(log.clone()));
+        do_handshake(&mut client, &mut server);
+
+        let records = log.records.lock().unwrap();
+        let handshake = |sent: bool, first: u8| {
+            records
+                .iter()
+                .filter(|(s, typ, _)| *s == sent && *typ == 22)
+                .any(|(_, _, bytes)| {
+                    // A record may hold several handshake messages: walk their headers.
+                    let mut rest = bytes.as_slice();
+                    while rest.len() >= 4 {
+                        if rest[0] == first {
+                            return true;
+                        }
+                        let len = usize::from(rest[1]) << 16
+                            | usize::from(rest[2]) << 8
+                            | usize::from(rest[3]);
+                        rest = rest.get(4 + len..).unwrap_or_default();
+                    }
+                    false
+                })
+        };
+        // EncryptedExtensions (8) and the server's Finished (20) are sent protected in TLS 1.3,
+        // and the client's Finished (20) arrives protected.
+        assert_eq!(handshake(true, 8), protected);
+        assert!(handshake(true, 20));
+        assert!(handshake(false, 20));
+        // TLS 1.2 protects only its Finished messages.
+        assert_eq!(handshake(true, 11), protected);
+    }
+}
