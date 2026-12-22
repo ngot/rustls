@@ -77,6 +77,7 @@ impl<T> core::ops::Deref for Retrieved<T> {
     }
 }
 
+#[derive(Clone)]
 pub struct Tls13ClientSessionValue {
     suite: &'static Tls13CipherSuite,
     /// An externally provisioned PSK, not a ticket: its binder uses the label `ext binder`.
