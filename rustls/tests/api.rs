@@ -10058,7 +10058,8 @@ fn record_log_sees_the_protected_handshake_messages() {
         assert!(handshake(true, 20));
         assert!(handshake(false, 20));
         // TLS 1.2 protects only its Finished messages.
-        assert_eq!(handshake(true, 11), protected);
+        // A certificate is 11, or 25 (CompressedCertificate) with a compression feature on.
+        assert_eq!(handshake(true, 11) || handshake(true, 25), protected);
     }
 }
 
