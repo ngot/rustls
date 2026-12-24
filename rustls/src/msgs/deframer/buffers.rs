@@ -205,7 +205,17 @@ impl DeframerVecBuffer {
         // we get a message with a length field out of range here,
         // we do a zero length read.  That looks like an EOF to
         // the next layer up, which is fine.
-        let new_bytes = rd.read(&mut self.buf[self.used..])?;
+        let new_bytes = match rd.read(&mut self.buf[self.used..]) {
+            Ok(new_bytes) => new_bytes,
+            Err(err) => {
+                // Nothing is buffered and the peer has nothing to send: a connection that
+                // waits for it holds no buffer. The next read allocates one again.
+                if self.used == 0 && err.kind() == io::ErrorKind::WouldBlock {
+                    self.buf = Vec::new();
+                }
+                return Err(err);
+            }
+        };
         self.used += new_bytes;
         Ok(new_bytes)
     }
@@ -292,5 +302,47 @@ impl<'a> DeframerSliceBuffer<'a> {
 
     pub(crate) fn filled_mut(&mut self) -> &mut [u8] {
         &mut self.buf[self.discard..]
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    struct WouldBlock;
+
+    impl io::Read for WouldBlock {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+
+    #[test]
+    fn a_read_that_would_block_frees_an_empty_buffer_only() {
+        let mut buffer = DeframerVecBuffer::default();
+        assert!(
+            buffer
+                .read(&mut WouldBlock, false)
+                .is_err()
+        );
+        assert_eq!(buffer.buf.capacity(), 0);
+
+        buffer
+            .read(&mut &b"\x17\x03\x03"[..], false)
+            .unwrap();
+        assert!(
+            buffer
+                .read(&mut WouldBlock, false)
+                .is_err()
+        );
+        assert_eq!(buffer.filled(), b"\x17\x03\x03");
+
+        buffer.discard(3);
+        assert!(
+            buffer
+                .read(&mut WouldBlock, false)
+                .is_err()
+        );
+        assert_eq!(buffer.buf.capacity(), 0);
     }
 }
