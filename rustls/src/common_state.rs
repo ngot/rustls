@@ -774,7 +774,12 @@ impl CommonState {
 
         // If we get a CloseNotify, make a note to declare EOF to our
         // caller.  But do not treat unauthenticated alerts like this.
-        if self.may_receive_application_data && alert.description == AlertDescription::CloseNotify {
+        // Before the handshake completes it ends the handshake (upstream
+        // issue #989): ignoring it leaves both ends waiting for each other.
+        if alert.description == AlertDescription::CloseNotify {
+            if !self.may_receive_application_data {
+                return Err(Error::AlertReceived(alert.description));
+            }
             self.has_received_close_notify = true;
             return Ok(());
         }
