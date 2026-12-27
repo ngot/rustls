@@ -8076,7 +8076,7 @@ fn test_complete_io_errors_if_close_notify_received_too_early() {
             .complete_io(&mut stream)
             .unwrap_err()
             .kind(),
-        io::ErrorKind::UnexpectedEof
+        io::ErrorKind::InvalidData
     );
 }
 
@@ -10082,4 +10082,21 @@ fn server_config_record_log_sees_the_first_flight() {
             .iter()
             .any(|(sent, typ, bytes)| *sent && *typ == 22 && bytes.first() == Some(&8))
     );
+}
+
+#[test]
+fn close_notify_during_the_handshake_ends_it() {
+    // A warning-level close_notify record, as a peer that gives up sends it.
+    let alert = [0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00];
+    let ended = Err(Error::AlertReceived(AlertDescription::CloseNotify));
+    let (mut client, mut server) = make_pair(KeyType::Rsa2048, &provider::default_provider());
+
+    client
+        .read_tls(&mut &alert[..])
+        .unwrap();
+    assert_eq!(client.process_new_packets(), ended);
+    server
+        .read_tls(&mut &alert[..])
+        .unwrap();
+    assert_eq!(server.process_new_packets(), ended);
 }
