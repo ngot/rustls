@@ -9569,6 +9569,39 @@ fn hold_final_flight_is_off_for_tls12() {
     assert!(!client.is_handshaking());
 }
 
+#[test]
+fn server_hold_final_flight_sends_nothing_until_release() {
+    let kt = KeyType::Rsa2048;
+    let provider = provider::default_provider();
+    let client_config = make_client_config_with_versions(kt, &[&rustls::version::TLS12], &provider);
+    let mut server_config = make_server_config(kt, &provider);
+    server_config.hold_final_flight = true;
+    let (mut client, mut server) = make_pair_for_configs(client_config, server_config);
+
+    for _ in 0..8 {
+        transfer(&mut client, &mut server);
+        server.process_new_packets().unwrap();
+        transfer(&mut server, &mut client);
+        client.process_new_packets().unwrap();
+    }
+
+    assert!(!server.is_handshaking());
+    assert!(client.is_handshaking());
+    assert!(!server.wants_write());
+    assert_eq!(
+        server
+            .write_tls(&mut Vec::new())
+            .unwrap(),
+        0
+    );
+
+    server.release();
+    assert!(server.wants_write());
+    transfer(&mut server, &mut client);
+    client.process_new_packets().unwrap();
+    assert!(!client.is_handshaking());
+}
+
 #[derive(Debug)]
 struct TestPsks(Vec<(Vec<u8>, Vec<u8>)>);
 
