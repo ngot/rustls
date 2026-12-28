@@ -1167,6 +1167,9 @@ impl State<ServerConnectionData> for ExpectFinished {
         // Send our CCS and Finished.
         self.transcript.add_message(&m);
         if !self.resuming {
+            // Not in a renegotiation, whose connection already carries data.
+            cx.common.hold_output =
+                self.config.hold_final_flight && !cx.common.may_send_application_data;
             if self.send_ticket {
                 let now = self.config.current_time()?;
                 emit_ticket(

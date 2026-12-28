@@ -308,6 +308,15 @@ pub struct ServerConfig {
     /// `no_renegotiation` alert.
     pub allow_renegotiation: bool,
 
+    /// Hold the server's TLS 1.2 final flight (its session ticket, CCS and Finished) in the
+    /// output buffer, so [`write_tls`] writes nothing of it until [`ServerConnection::release`].
+    /// Lets a caller judge the client's certificate before the client sees the handshake
+    /// complete, as an OpenSSL server that drops the connection there does. A resumed handshake,
+    /// a renegotiation and TLS 1.3, whose server finishes first, are unaffected.
+    ///
+    /// [`write_tls`]: crate::ConnectionCommon::write_tls
+    pub hold_final_flight: bool,
+
     /// The maximum size of plaintext input to be emitted in a single TLS record.
     /// A value of None is equivalent to the [TLS maximum] of 16 kB.
     ///
@@ -686,6 +695,12 @@ mod connection {
     }
 
     impl ServerConnection {
+        /// Ends the hold of [`ServerConfig::hold_final_flight`]: the held flight and any
+        /// plaintext queued since become writable together.
+        pub fn release(&mut self) {
+            self.inner.core.common_state.hold_output = false;
+        }
+
         /// Make a new ServerConnection.  `config` controls how
         /// we behave in the TLS protocol.
         pub fn new(config: Arc<ServerConfig>) -> Result<Self, Error> {
