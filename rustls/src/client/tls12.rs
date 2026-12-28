@@ -220,6 +220,7 @@ mod server_hello {
                     transcript: self.transcript,
                     suite,
                     hint: Vec::new(),
+                    must_issue_new_ticket,
                 }));
             }
             Ok(Box::new(ExpectCertificate {
@@ -248,6 +249,7 @@ struct ExpectPskServerDone {
     transcript: HandshakeHash,
     suite: &'static Tls12CipherSuite,
     hint: Vec<u8>,
+    must_issue_new_ticket: bool,
 }
 
 impl State<ClientConnectionData> for ExpectPskServerDone {
@@ -347,6 +349,21 @@ impl State<ClientConnectionData> for ExpectPskServerDone {
             .record_layer
             .start_encrypting();
         emit_finished(&secrets, &mut transcript, cx.common);
+
+        if st.must_issue_new_ticket {
+            return Ok(Box::new(ExpectNewTicket {
+                config: st.config,
+                secrets,
+                resuming_session: None,
+                session_id: st.session_id,
+                server_name: st.server_name,
+                using_ems: st.using_ems,
+                transcript,
+                resuming: false,
+                cert_verified: verify::ServerCertVerified::assertion(),
+                sig_verified: verify::HandshakeSignatureValid::assertion(),
+            }));
+        }
 
         Ok(Box::new(ExpectCcs {
             config: st.config,
