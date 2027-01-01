@@ -1177,7 +1177,8 @@ impl<Data> ConnectionCore<Data> {
             let alert = match invalid {
                 InvalidMessage::InvalidContentType
                 | InvalidMessage::HttpRequest
-                | InvalidMessage::HttpsProxyRequest => AlertDescription::UnexpectedMessage,
+                | InvalidMessage::HttpsProxyRequest
+                | InvalidMessage::UnknownProtocolVersion => AlertDescription::UnexpectedMessage,
                 _ => AlertDescription::DecodeError,
             };
             return if self.common_state.is_quic() {
