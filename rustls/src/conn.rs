@@ -1179,6 +1179,8 @@ impl<Data> ConnectionCore<Data> {
                 | InvalidMessage::HttpRequest
                 | InvalidMessage::HttpsProxyRequest
                 | InvalidMessage::UnknownProtocolVersion => AlertDescription::UnexpectedMessage,
+                InvalidMessage::InvalidCcs => AlertDescription::UnexpectedMessage,
+                InvalidMessage::RecordTooLong => AlertDescription::RecordOverflow,
                 _ => AlertDescription::DecodeError,
             };
             return if self.common_state.is_quic() {
