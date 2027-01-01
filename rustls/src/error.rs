@@ -185,6 +185,8 @@ pub enum InvalidMessage {
     HttpsProxyRequest,
     /// A record's header declares more than a record may hold.
     RecordTooLong,
+    /// An alert whose level is neither warning nor fatal.
+    UnknownAlertLevel,
     /// A peer sent a non-null compression method.
     UnsupportedCompression,
     /// A peer sent an unknown elliptic curve type.

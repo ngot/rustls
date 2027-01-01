@@ -768,7 +768,7 @@ impl CommonState {
         if let AlertLevel::Unknown(_) = alert.level {
             return Err(self.send_fatal_alert(
                 AlertDescription::IllegalParameter,
-                Error::AlertReceived(alert.description),
+                InvalidMessage::UnknownAlertLevel,
             ));
         }
 
