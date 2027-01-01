@@ -7135,10 +7135,10 @@ fn test_acceptor() {
         .read_tls(&mut [0x80, 0x00].as_ref())
         .unwrap(); // invalid message (len = 32k bytes)
     let (err, mut alert) = acceptor.accept().unwrap_err();
-    assert_eq!(err, Error::InvalidMessage(InvalidMessage::MessageTooLarge));
+    assert_eq!(err, Error::InvalidMessage(InvalidMessage::RecordTooLong));
     let mut alert_content = Vec::new();
     let _ = alert.write(&mut alert_content);
-    let expected = build_alert(AlertLevel::Fatal, AlertDescription::DecodeError, &[]);
+    let expected = build_alert(AlertLevel::Fatal, AlertDescription::RecordOverflow, &[]);
     assert_eq!(alert_content, expected);
 
     let mut acceptor = Acceptor::default();

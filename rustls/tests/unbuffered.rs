@@ -942,7 +942,7 @@ fn rejects_junk() {
     assert_eq!(discard, 0);
     assert_eq!(
         state.unwrap_err(),
-        Error::InvalidMessage(InvalidMessage::InvalidContentType)
+        Error::InvalidMessage(InvalidMessage::UnknownProtocolVersion)
     );
 
     // sends alert
