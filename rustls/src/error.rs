@@ -179,6 +179,12 @@ pub enum InvalidMessage {
     UnexpectedMessage(&'static str),
     /// An unknown TLS protocol was encountered during message decoding.
     UnknownProtocolVersion,
+    /// The peer sent a request in plain HTTP.
+    HttpRequest,
+    /// The peer sent a `CONNECT` request in plain HTTP.
+    HttpsProxyRequest,
+    /// A record's header declares more than a record may hold.
+    RecordTooLong,
     /// A peer sent a non-null compression method.
     UnsupportedCompression,
     /// A peer sent an unknown elliptic curve type.

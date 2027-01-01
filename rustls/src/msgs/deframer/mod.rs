@@ -3,7 +3,7 @@ use core::mem;
 use crate::error::{Error, InvalidMessage};
 use crate::msgs::codec::Reader;
 use crate::msgs::message::{
-    HEADER_SIZE, InboundOpaqueMessage, MessageError, read_opaque_message_header,
+    HEADER_SIZE, InboundOpaqueMessage, MAX_PAYLOAD, MessageError, read_opaque_message_header,
 };
 
 pub(crate) mod buffers;
@@ -56,9 +56,11 @@ impl<'a> Iterator for DeframerIter<'a> {
                         return None;
                     }
                     MessageError::InvalidEmptyPayload => InvalidMessage::InvalidEmptyPayload,
-                    MessageError::MessageTooLarge => InvalidMessage::MessageTooLarge,
-                    MessageError::InvalidContentType => InvalidMessage::InvalidContentType,
-                    MessageError::UnknownProtocolVersion => InvalidMessage::UnknownProtocolVersion,
+                    MessageError::MessageTooLarge => InvalidMessage::RecordTooLong,
+                    // Judged by the whole header, as OpenSSL does.
+                    MessageError::InvalidContentType | MessageError::UnknownProtocolVersion => {
+                        bad_header(self.buf.get(..HEADER_SIZE)?)
+                    }
                 };
                 return Some(Err(err.into()));
             }
@@ -79,6 +81,34 @@ impl<'a> Iterator for DeframerIter<'a> {
             version,
             &mut consumed[HEADER_SIZE..],
         )))
+    }
+}
+
+/// What a header with an unknown content type or protocol version says of
+/// the peer. A version other than 3.x is not TLS, and OpenSSL names a request
+/// in plain HTTP by its first bytes.
+fn bad_header(header: &[u8]) -> InvalidMessage {
+    const METHODS: [&[u8]; 8] = [
+        b"GET ", b"PUT ", b"POST ", b"HEAD ", b"PATCH", b"TRACE", b"OPTIO", b"DELET",
+    ];
+
+    if header[1] == 3 {
+        let length = u16::from_be_bytes([header[3], header[4]]);
+        return match length >= MAX_PAYLOAD {
+            true => InvalidMessage::RecordTooLong,
+            false => InvalidMessage::InvalidContentType,
+        };
+    }
+
+    if METHODS
+        .iter()
+        .any(|method| header.starts_with(method))
+    {
+        InvalidMessage::HttpRequest
+    } else if header.starts_with(b"CONNE") {
+        InvalidMessage::HttpsProxyRequest
+    } else {
+        InvalidMessage::UnknownProtocolVersion
     }
 }
 
@@ -194,7 +224,38 @@ mod tests {
         let mut iter = DeframerIter::new(&mut buffer);
         assert_eq!(
             iter.next().unwrap().err(),
-            Some(Error::InvalidMessage(InvalidMessage::MessageTooLarge))
+            Some(Error::InvalidMessage(InvalidMessage::RecordTooLong))
+        );
+    }
+
+    #[test]
+    fn iterator_names_a_peer_that_is_not_speaking_tls() {
+        use InvalidMessage::{
+            HttpRequest, HttpsProxyRequest, InvalidContentType, RecordTooLong,
+            UnknownProtocolVersion,
+        };
+
+        for (bytes, expected) in [
+            (&b"GET / HTTP/1.1"[..], Some(HttpRequest)),
+            (b"DELETE / HTTP/1", Some(HttpRequest)),
+            (b"CONNECT a:443 H", Some(HttpsProxyRequest)),
+            (b"HTTP/1.1 400 Ba", Some(UnknownProtocolVersion)),
+            (b"GET/ nothing   ", Some(UnknownProtocolVersion)),
+            (b"c\x03\x03\x00\x01\x00         ", Some(InvalidContentType)),
+            (b"c\x03\x03\xff\xff          ", Some(RecordTooLong)),
+        ] {
+            assert_eq!(
+                DeframerIter::new(&mut bytes.to_vec())
+                    .next()
+                    .and_then(Result::err),
+                expected.map(Error::InvalidMessage)
+            );
+        }
+        // Four bytes of a header say nothing yet.
+        assert!(
+            DeframerIter::new(&mut b"GET ".to_vec())
+                .next()
+                .is_none()
         );
     }
 

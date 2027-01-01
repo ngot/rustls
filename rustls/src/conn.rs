@@ -1175,7 +1175,9 @@ impl<Data> ConnectionCore<Data> {
             // OpenSSL's `ssl3_read_bytes` answers a record with an unknown content
             // type with `unexpected_message`, not `decode_error`.
             let alert = match invalid {
-                InvalidMessage::InvalidContentType => AlertDescription::UnexpectedMessage,
+                InvalidMessage::InvalidContentType
+                | InvalidMessage::HttpRequest
+                | InvalidMessage::HttpsProxyRequest => AlertDescription::UnexpectedMessage,
                 _ => AlertDescription::DecodeError,
             };
             return if self.common_state.is_quic() {
