@@ -9,6 +9,12 @@ use crate::enums::ContentType;
 /// `payload` is the record's plaintext, without the TLS 1.3 inner content type
 /// and padding, and `typ` is its (inner) content type.
 pub trait RecordLog: Debug + Send + Sync {
+    /// Whether [`record`](Self::record) is to be called. A record to be sent is
+    /// copied for it, so a log that is switched off says so here.
+    fn enabled(&self) -> bool {
+        true
+    }
+
     /// Called with `sent` true for a record this connection encrypts and false
     /// for one it has decrypted.
     fn record(&self, sent: bool, typ: ContentType, payload: &[u8]);

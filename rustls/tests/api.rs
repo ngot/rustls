@@ -10117,6 +10117,26 @@ fn server_config_record_log_sees_the_first_flight() {
     );
 }
 
+#[derive(Debug)]
+struct DisabledRecordLog;
+
+impl rustls::RecordLog for DisabledRecordLog {
+    fn enabled(&self) -> bool {
+        false
+    }
+
+    fn record(&self, _sent: bool, _typ: rustls::ContentType, _payload: &[u8]) {
+        panic!("a disabled record log is not called");
+    }
+}
+
+#[test]
+fn a_disabled_record_log_gets_no_records() {
+    let (mut client, mut server) = make_pair(KeyType::Rsa2048, &provider::default_provider());
+    server.set_record_log(Some(std::sync::Arc::new(DisabledRecordLog)));
+    do_handshake(&mut client, &mut server);
+}
+
 #[test]
 fn close_notify_during_the_handshake_ends_it() {
     // A warning-level close_notify record, as a peer that gives up sends it.
