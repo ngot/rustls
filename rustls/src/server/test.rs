@@ -1,4 +1,5 @@
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec;
 
 use super::ServerConnectionData;
@@ -11,6 +12,7 @@ use crate::msgs::handshake::{
     Random, ServerNamePayload, SessionId, SupportedProtocolVersions,
 };
 use crate::msgs::message::{Message, MessagePayload};
+use crate::pki_types::DnsName;
 use crate::{CommonState, Error, PeerIncompatible, PeerMisbehaved, ProtocolVersion, Side};
 
 #[test]
@@ -60,6 +62,48 @@ fn test_process_client_hello(hello: ClientHelloPayload) -> Result<(), Error> {
         },
     )
     .map(|_| ())
+}
+
+#[test]
+fn a_renegotiation_must_name_the_server_the_first_hello_named() {
+    let named = |first: Option<&str>, second: Option<&str>| {
+        let mut common = CommonState::new(Side::Server);
+        let mut data = ServerConnectionData::default();
+        data.sni = first.map(String::from);
+        common.renegotiating = true;
+        let mut hello = minimal_client_hello();
+        hello.extensions.server_name = second.map(|name| {
+            ServerNamePayload::SingleDnsName(
+                DnsName::try_from(name)
+                    .unwrap()
+                    .to_owned(),
+            )
+        });
+        let hello = Message {
+            version: ProtocolVersion::TLSv1_2,
+            payload: MessagePayload::handshake(HandshakeMessagePayload(
+                HandshakePayload::ClientHello(hello),
+            )),
+        };
+
+        super::hs::process_client_hello(
+            &hello,
+            false,
+            &mut Context {
+                common: &mut common,
+                data: &mut data,
+                sendable_plaintext: None,
+            },
+        )
+        .map(|_| ())
+    };
+    let differed = Err(PeerMisbehaved::ServerNameDifferedOnRetry.into());
+
+    assert_eq!(named(Some("a.test"), Some("a.test")), Ok(()));
+    assert_eq!(named(None, None), Ok(()));
+    assert_eq!(named(Some("a.test"), Some("b.test")), differed);
+    assert_eq!(named(Some("a.test"), None), differed);
+    assert_eq!(named(None, Some("a.test")), differed);
 }
 
 #[macro_rules_attribute::apply(test_for_each_provider)]
