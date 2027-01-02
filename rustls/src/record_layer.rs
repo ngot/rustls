@@ -102,7 +102,11 @@ impl RecordLayer {
             .decrypt(encr, self.read_seq)
         {
             Ok(plaintext) => {
-                if let Some(log) = &self.log {
+                if let Some(log) = self
+                    .log
+                    .as_ref()
+                    .filter(|log| log.enabled())
+                {
                     log.record(false, plaintext.typ, plaintext.payload);
                 }
                 self.read_seq += 1;
@@ -134,7 +138,11 @@ impl RecordLayer {
         assert!(self.next_pre_encrypt_action() != PreEncryptAction::Refuse);
         let seq = self.write_seq;
         self.write_seq += 1;
-        if let Some(log) = &self.log {
+        if let Some(log) = self
+            .log
+            .as_ref()
+            .filter(|log| log.enabled())
+        {
             log.record(true, plain.typ, &plain.payload.to_vec());
         }
         let plain = OutboundPlainMessage {
