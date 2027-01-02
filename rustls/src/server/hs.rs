@@ -923,10 +923,11 @@ pub(super) fn process_client_hello<'m>(
     };
 
     // save only the first SNI
-    if let (Some(sni), false) = (&sni, done_retry) {
+    if let (Some(sni), false) = (&sni, done_retry || cx.common.renegotiating) {
         // Save the SNI into the session.
-        // The SNI hostname is immutable within a handshake; a renegotiation starts a new one
-        // that names its own.
+        // The SNI hostname is immutable: a HelloRetryRequest and a renegotiation must name
+        // the first one, or none if that had none, as OpenSSL holds them to it. The config,
+        // and so the certificate and client CAs, was chosen for that name.
         cx.data.sni = Some(sni.clone());
     } else if cx.data.sni != sni {
         return Err(PeerMisbehaved::ServerNameDifferedOnRetry.into());
